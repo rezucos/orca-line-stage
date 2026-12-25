@@ -1,0 +1,171 @@
+/* The --orca-* variables come from Orca's theme. */
+:root {
+  color-scheme: dark;
+  --green: #3fb950;
+  --red: #f85149;
+  --amber: #d29922;
+  --blue: #58a6ff;
+}
+html.light {
+  color-scheme: light;
+  --green: #1a7f37;
+  --red: #cf222e;
+  --amber: #9a6700;
+  --blue: #0969da;
+}
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  margin: 0;
+  font: 12px system-ui, sans-serif;
+  color: var(--orca-foreground);
+  background: var(--orca-card);
+}
+button {
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 4px);
+  font: inherit;
+  color: var(--orca-secondary-foreground);
+  background: var(--orca-secondary);
+  cursor: pointer;
+}
+button:hover {
+  color: var(--orca-accent-foreground);
+  background: var(--orca-accent);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--orca-border);
+}
+#workspace {
+  flex: 1;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#error {
+  padding: 4px 8px;
+  color: var(--orca-destructive);
+}
+#files {
+  flex: 1;
+  overflow: auto;
+}
+.loading {
+  padding: 10px 8px;
+  color: var(--orca-muted-foreground);
+}
+
+/* A row is a section header, a folder or a file */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding-right: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.row:hover,
+.row.open-in-tab {
+  color: var(--orca-accent-foreground);
+  background: var(--orca-accent);
+}
+.row .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row button {
+  display: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  line-height: 16px;
+}
+.row:hover button,
+.row.open-in-tab button,
+.row.section button {
+  display: block;
+}
+.row svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.row .arrow {
+  width: 12px;
+  height: 12px;
+}
+.row.folded .arrow {
+  transform: rotate(-90deg);
+}
+
+.row.section {
+  height: 32px;
+  margin-top: 6px;
+  padding-left: 8px;
+  font-weight: 600;
+  color: var(--orca-muted-foreground);
+}
+.row.section .name {
+  flex: none;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.row.section .count {
+  flex: 1;
+  font-size: inherit;
+}
+.row.folder,
+.count {
+  color: var(--orca-muted-foreground);
+}
+
+/* Right part of a row */
+.count,
+.added,
+.removed,
+.letter {
+  font-size: 11px;
+}
+.letter {
+  width: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.added,
+.is-new {
+  color: var(--green);
+}
+.removed,
+.is-deleted,
+.is-conflict {
+  color: var(--red);
+}
+.is-modified {
+  color: var(--amber);
+}
+.is-renamed {
+  color: var(--blue);
+}

@@ -1,0 +1,76 @@
+# Line Stage
+
+Stage and unstage single lines in [Orca](https://onorca.dev), the way VS Code does it.
+
+![A diff with a "+" beside each change, and the list of changed files](docs/screenshot.png)
+
+Orca's Source Control stages whole files. Line Stage adds a diff tab where you pick exactly what goes
+into the next commit: one change, a few selected lines, or a single line.
+
+## Features
+
+- **Stage a change** with the `+` beside it, or unstage it with `−`.
+- **Stage selected lines**: select them and press the button that appears.
+- **VS Code's diff view**, side by side or inline, with syntax highlighting for 27 languages.
+- **Changed files as a tree**, split into Changes and Staged. Stage a file, a folder or everything at once.
+- **New files too**: a file git does not track yet can be staged line by line.
+
+## Install
+
+You need Orca 1.4.300 or newer, and Git.
+
+```sh
+orca plugin install rezucos/orca-line-stage
+```
+
+Orca shows the access the plugin asks for and prints the command that approves it. Run that command to
+finish the installation.
+
+To update later, run `orca plugin update rezucos.line-stage`.
+
+## Use
+
+1. Open **Line Stage** in the right sidebar.
+2. Click a file to open its diff.
+3. Press `+` beside a change, or select lines and press the button beside the selection.
+
+Open a file from **Staged** to unstage its lines in the same way.
+
+| To | Do this |
+| --- | --- |
+| Select one line | Click its number |
+| Go to the next or previous change | `Alt+F5` or `Shift+Alt+F5`, or the arrows at the top |
+| Switch between side by side and inline | The view button at the top |
+| Stage or unstage the whole file | The last button at the top |
+
+When a line was replaced, its old and new versions are staged together.
+
+## Access and privacy
+
+The plugin runs `git` on your computer with your user account. It sends nothing over the network. Staging
+changes only Git's index, never your files.
+
+To open its tab, it keeps a small `.line-stage` folder in the workspace. Git ignores that folder, and you can
+delete it at any time.
+
+## Limitations
+
+- Only workspaces on this computer are supported, not SSH or WSL.
+- Binary files can only be staged whole.
+- Conflicts have to be resolved before a file can be staged by lines.
+
+## Development
+
+```sh
+node --test test/                # run the tests
+orca plugin install .            # install from this folder
+build/build.sh                   # rebuild vendor/ after changing build/; needs npm
+```
+
+`src/` is the worker that runs Git, `panel/` is the sidebar and `editor/` is the diff tab. `vendor/` holds
+[Monaco](https://github.com/microsoft/monaco-editor) and [Shiki](https://github.com/shikijs/shiki), built by
+`build/build.sh`.
+
+## License
+
+[MIT](LICENSE). The licenses of Monaco and Shiki are in `vendor/`.

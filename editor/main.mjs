@@ -1,0 +1,219 @@
+// The diff tab: loads the diff of one file, shows it and stages what the person picks.
+import { readDiff } from './changes.mjs'
+import { diffEditor, setFont, setInline, showDiff } from './diff-editor.mjs'
+import { followOrcaTheme, setUpHighlighting } from './highlighting.mjs'
+import { languageOf } from './languages.mjs'
+import { onStageButton, redraw, setButtonsFor } from './stage-buttons.mjs'
+import './select-removed-lines.mjs'
+
+const element = (id) => document.getElementById(id)
+
+let target = null // the file to show: { root, path, side: 'staged' | 'unstaged' }
+let shownTarget = null // the file on screen
+let shownVersion = null // the version of its diff
+let isInline = false
+let isBusy = false
+
+function request(name, input) {
+  return orca.plugin.request(name, { ...target, ...input }, { timeoutMs: 60_000 })
+}
+
+// ---- Loading
+
+function openTarget({ root, path, side }) {
+  const isSame = target?.root === root && target.path === path && target.side === side
+  if (!isSame) {
+    target = { root, path, side }
+    showHeader()
+    showError(null)
+    showMessage('Loading…')
+  }
+  return load()
+}
+
+let loading = null
+let loadOnceMore = false
+
+/** Loads the diff if it changed. A call during another load makes it run once more. */
+function load() {
+  if (loading) {
+    loadOnceMore = true
+    return loading
+  }
+  loading = loadUntilDone().finally(() => {
+    loading = null
+  })
+  return loading
+}
+
+async function loadUntilDone() {
+  do {
+    loadOnceMore = false
+    if (target) await loadTarget()
+  } while (loadOnceMore)
+}
+
+async function loadTarget() {
+  const loadedTarget = target
+  const isReload = shownTarget === loadedTarget
+  try {
+    const diff = await fetchDiff(isReload ? shownVersion : null)
+    const isStillWanted = target === loadedTarget
+    if (!diff || !isStillWanted) return
+
+    await show(diff, isReload)
+    shownTarget = loadedTarget
+    shownVersion = diff.version
+    showError(null)
+  } catch (error) {
+    if (target !== loadedTarget) return
+    if (error.code === 'stale_diff') loadOnceMore = true
+    // The tab stays open while the person is in another workspace. Then there is nothing to report.
+    else if (error.code !== 'repo_changed') showError(error)
+  }
+}
+
+/** Returns null when the diff is still the one with `knownVersion`. */
+async function fetchDiff(knownVersion) {
+  const { unchanged, version, partCount } = await request('diff', { shownVersion: knownVersion })
+  if (unchanged) return null
+
+  let json = ''
+  for (let part = 0; part < partCount; part++) {
+    json += await request('diffPart', { version, part })
+  }
+  return JSON.parse(json)
+}
+
+async function show(diff, isReload) {
+  const verb = target.side === 'staged' ? 'unstage' : 'stage'
+  const reason =
+    (diff.binary && `Binary file: ${verb} it as a whole.`) ||
+    (diff.conflict && 'Resolve the conflict in this file first.') ||
+    (diff.lines.length === 0 && `No changes left to ${verb} in this file.`)
+  if (reason) {
+    setButtonsFor([], target.side)
+    showMessage(reason)
+    return
+  }
+
+  const wasShown = element('message').hidden
+  const changes = readDiff(diff.lines)
+  showMessage(null)
+  await showDiff(changes, languageOf(target.path), { keepScroll: isReload && wasShown })
+  setButtonsFor(changes.blocks, target.side)
+}
+
+// ---- Staging
+
+async function change(name, input) {
+  if (isBusy || !target) return
+  setBusy(true)
+  let failure = null
+  try {
+    await request(name, input)
+  } catch (error) {
+    failure = error
+  }
+  await load()
+  setBusy(false)
+  if (failure) showError(failure)
+}
+
+onStageButton((lineIds) => change('applyLines', { lineIds, version: shownVersion }))
+
+// ---- Page
+
+function setBusy(value) {
+  isBusy = value
+  document.body.classList.toggle('busy', isBusy)
+}
+
+function showError(error) {
+  element('error').hidden = !error
+  element('error').textContent = error?.message ?? ''
+}
+
+function showMessage(text) {
+  element('message').hidden = !text
+  element('message').textContent = text ?? ''
+}
+
+function setIcon(button, name) {
+  button.querySelector('.codicon').className = `codicon codicon-${name}`
+}
+
+function showHeader() {
+  const isStaged = target.side === 'staged'
+  const nameStart = target.path.lastIndexOf('/') + 1
+  element('file-name').textContent = `${target.path.slice(nameStart)} (${isStaged ? 'Index' : 'Working Tree'})`
+  element('folder').textContent = target.path.slice(0, nameStart)
+  element('title').title = target.path
+
+  const wholeFile = element('whole-file')
+  wholeFile.title = isStaged ? 'Unstage Whole File' : 'Stage Whole File'
+  setIcon(wholeFile, isStaged ? 'remove' : 'add')
+}
+
+function switchView(toInline) {
+  isInline = toInline
+  setInline(isInline)
+  element('switch-view').title = isInline ? 'Switch to Side by Side View' : 'Switch to Inline View'
+  setIcon(element('switch-view'), isInline ? 'split-horizontal' : 'list-flat')
+  redraw()
+}
+
+element('previous').onclick = () => diffEditor.goToDiff('previous')
+element('next').onclick = () => diffEditor.goToDiff('next')
+element('whole-file').onclick = () => change(target.side === 'staged' ? 'unstageFile' : 'stageFile')
+element('switch-view').onclick = () => {
+  switchView(!isInline)
+  orca.storage.set('inline', isInline).catch(showError)
+}
+
+function onKeyDown(event) {
+  if (event.key !== 'F5' || !event.altKey) return
+  event.preventDefault()
+  diffEditor.goToDiff(event.shiftKey ? 'previous' : 'next')
+}
+window.addEventListener('keydown', onKeyDown, { capture: true })
+
+// ---- Start
+
+async function useOrcaFont() {
+  try {
+    setFont(await orca.host.call('editor.readTypography'))
+  } catch (error) {
+    console.warn('Using the default font:', error)
+  }
+}
+
+async function useSavedView() {
+  const isInlineSaved = await orca.storage.get('inline').catch(() => false)
+  switchView(isInlineSaved === true)
+}
+
+await Promise.all([setUpHighlighting(), useOrcaFont(), useSavedView()])
+orca.on('theme', followOrcaTheme)
+orca.on('editor.typography.changed', setFont)
+
+// The file open in this tab says which diff to show. The worker writes it, see src/worker.mjs.
+orca.document.onDidChange((file) => {
+  try {
+    openTarget(JSON.parse(file.content.text))
+  } catch {
+    showMessage('Pick a file in the Line Stage panel.')
+  }
+})
+orca.plugin.on('target', (newTarget) => {
+  const isThisRepo = target?.root === newTarget.root // tabs of other workspaces hear this too
+  if (isThisRepo) openTarget(newTarget)
+})
+orca.plugin.on('changed', ({ root }) => {
+  if (target?.root === root) load()
+})
+
+// Files change without us knowing, so look now and then.
+setInterval(() => {
+  if (document.visibilityState === 'visible' && !isBusy) load()
+}, 2500)

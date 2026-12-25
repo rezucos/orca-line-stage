@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "line-stage",
+  "name": "Line Stage",
+  "version": "0.1.0",
+  "description": "Stage and unstage single lines or blocks of a file, like VS Code's Stage Selected Ranges.",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.300" },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "workspace:write" }, { "kind": "storage:own" }],
+  "contributes": {
+    "panels": [
+      { "id": "line-stage", "title": "Line Stage", "icon": { "path": "M12 3v14 M5 10h14 M5 21h14" }, "entry": "panel/index.html" }
+    ],
+    "customEditors": [
+      { "id": "diff", "title": "Line Stage", "extensions": [".linestage"], "entry": "editor/index.html", "frame": "isolated" }
+    ]
+  }
+}

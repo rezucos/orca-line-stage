@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../vendor/monaco.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <div id="title"><span id="file-name"></span> <span id="folder"></span></div>
+      <button id="previous" title="Previous change (Shift+Alt+F5)"><i class="codicon codicon-arrow-up"></i></button>
+      <button id="next" title="Next change (Alt+F5)"><i class="codicon codicon-arrow-down"></i></button>
+      <button id="switch-view"><i class="codicon"></i></button>
+      <button id="whole-file"><i class="codicon"></i></button>
+    </header>
+    <div id="error" hidden></div>
+    <main>
+      <div id="editor"></div>
+      <div id="message">Loading…</div>
+    </main>
+  </body>
+</html>

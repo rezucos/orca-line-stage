@@ -1,0 +1,141 @@
+/* Colours of VS Code's Dark Modern and Light Modern themes, on the background of Orca's editor. */
+:root {
+  color-scheme: dark;
+  --background: #1e1e1e;
+  --text: #cccccc;
+  --quiet-text: #9d9d9d;
+  --border: #2b2b2b;
+  --hover: #5a5d5e50;
+  --button: #45494e;
+  --active-button: #0078d4;
+  --active-button-hover: #026ec1;
+  --error: #f85149;
+}
+html.light {
+  color-scheme: light;
+  --background: #ffffff;
+  --text: #3b3b3b;
+  --quiet-text: #6e7781;
+  --border: #e5e5e5;
+  --hover: #b8b8b850;
+  --button: #868b91;
+  --active-button: #005fb8;
+  --active-button-hover: #0258a8;
+  --error: #cf222e;
+}
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  margin: 0;
+  font: 13px system-ui, sans-serif;
+  color: var(--text);
+  background: var(--background);
+}
+
+/* Header */
+header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 35px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+#title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#folder {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--quiet-text);
+}
+header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+header button:hover {
+  background: var(--hover);
+}
+#error {
+  flex: none;
+  padding: 6px 16px;
+  color: var(--error);
+}
+
+/* The editor, and the message that covers it when there is nothing to show */
+main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+#editor,
+#message {
+  position: absolute;
+  inset: 0;
+}
+#message {
+  z-index: 20;
+  padding: 24px 16px;
+  color: var(--quiet-text);
+  background: var(--background);
+}
+
+/* "+" and "−" beside the changes */
+.stage-buttons {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+.stage-button {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: #ffffff;
+  background: var(--button);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.stage-button .codicon {
+  font-size: 14px;
+}
+.stage-button:hover,
+.stage-button.for-selection {
+  background: var(--active-button);
+}
+.stage-button.for-selection:hover {
+  background: var(--active-button-hover);
+}
+.busy .stage-button {
+  opacity: 0.5;
+  pointer-events: none;
+}

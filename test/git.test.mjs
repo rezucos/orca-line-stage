@@ -1,0 +1,460 @@
+// Runs against real temporary repositories: `node --test test/`.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { applyLines, fileDiff } from '../src/diff.mjs'
+import { git, gitBytes, stageFile, stageFolder, status, statusWithCounts, unstage } from '../src/git.mjs'
+
+async function repo(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(dir, ['init', '-q', '-b', 'main'])
+  await git(dir, ['config', 'user.email', 'test@example.invalid'])
+  await git(dir, ['config', 'user.name', 'test'])
+  await git(dir, ['config', 'core.autocrlf', 'false'])
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
+  await git(dir, ['add', '-A'])
+  await git(dir, ['commit', '-q', '-m', 'init'])
+  return dir
+}
+
+const indexText = (dir, path) => git(dir, ['show', `:${path}`])
+
+/** Ids of the changed lines with these texts. */
+function ids(view, ...texts) {
+  return texts.map((text) => {
+    const id = view.lines.indexOf(text)
+    assert.notEqual(id, -1, `no line ${text}`)
+    return id
+  })
+}
+
+test('stages only the selected added and removed lines', async () => {
+  const dir = await repo({ 'a.txt': 'one\ntwo\nthree\nfour\n' })
+  writeFileSync(join(dir, 'a.txt'), 'one\nTWO\nthree\nFOUR\nfive\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '-two', '+TWO', '+five'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'one\nTWO\nthree\nfour\nfive\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('a removed line left out stays in the index', async () => {
+  const dir = await repo({ 'a.txt': 'a\nb\nc\n' })
+  writeFileSync(join(dir, 'a.txt'), 'a\nc\nd\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+d'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'a\nb\nc\nd\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('unstages only the selected lines', async () => {
+  const dir = await repo({ 'a.txt': 'one\ntwo\nthree\n' })
+  writeFileSync(join(dir, 'a.txt'), 'zero\none\nTWO\nthree\nfour\n')
+  await stageFile(dir, 'a.txt')
+  const view = await fileDiff(dir, 'a.txt', 'staged')
+  await applyLines(dir, 'a.txt', 'staged', ids(view, '+zero', '-two', '+TWO'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'one\ntwo\nthree\nfour\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('stages part of a new untracked file', async () => {
+  const dir = await repo({ 'keep.txt': 'x\n' })
+  writeFileSync(join(dir, 'new.txt'), 'first\nsecond\nthird\n')
+  const view = await fileDiff(dir, 'new.txt', 'unstaged')
+  await applyLines(dir, 'new.txt', 'unstaged', ids(view, '+first', '+third'), view.version)
+  assert.equal(await indexText(dir, 'new.txt'), 'first\nthird\n')
+  const s = await status(dir)
+  assert.deepEqual(s.staged.map((f) => f.path), ['new.txt'])
+  rmSync(dir, { recursive: true })
+})
+
+test('keeps CRLF line endings', async () => {
+  const dir = await repo({ 'w.txt': 'a\r\nb\r\n' })
+  writeFileSync(join(dir, 'w.txt'), 'a\r\nB\r\nc\r\n')
+  const view = await fileDiff(dir, 'w.txt', 'unstaged')
+  await applyLines(dir, 'w.txt', 'unstaged', ids(view, '+c'), view.version)
+  assert.equal(await indexText(dir, 'w.txt'), 'a\r\nb\r\nc\r\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('handles a file without a newline at the end', async () => {
+  const dir = await repo({ 'n.txt': 'a\nb' })
+  writeFileSync(join(dir, 'n.txt'), 'a\nb\nc')
+  const view = await fileDiff(dir, 'n.txt', 'unstaged')
+  await applyLines(dir, 'n.txt', 'unstaged', ids(view, '-b', '+b', '+c'), view.version)
+  assert.equal(await indexText(dir, 'n.txt'), 'a\nb\nc')
+  rmSync(dir, { recursive: true })
+})
+
+test('refuses a diff that changed after it was shown', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  writeFileSync(join(dir, 'a.txt'), 'a\nb\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  writeFileSync(join(dir, 'a.txt'), 'a\nb\nc\n')
+  await assert.rejects(
+    applyLines(dir, 'a.txt', 'unstaged', ids(view, '+b'), view.version),
+    (e) => e.code === 'stale_diff',
+  )
+  assert.equal(await indexText(dir, 'a.txt'), 'a\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('whole-file stage and unstage, including a new file', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  writeFileSync(join(dir, 'b.txt'), 'b\n')
+  await stageFile(dir, 'b.txt')
+  assert.deepEqual((await status(dir)).staged.map((f) => f.path), ['b.txt'])
+  await unstage(dir, 'b.txt')
+  const s = await status(dir)
+  assert.deepEqual(s.staged, [])
+  assert.deepEqual(s.unstaged, [{ path: 'b.txt', status: '?' }])
+  rmSync(dir, { recursive: true })
+})
+
+test('staging a far change keeps an earlier one unstaged', async () => {
+  const base = Array.from({ length: 20 }, (_, i) => `line${i}`).join('\n') + '\n'
+  const dir = await repo({ 'a.txt': base })
+  const changed = base.replace('line1\n', 'line1\nadded-top\n').replace('line18\n', 'line18\nadded-bottom\n')
+  writeFileSync(join(dir, 'a.txt'), changed)
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+added-bottom'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), base.replace('line18\n', 'line18\nadded-bottom\n'))
+  rmSync(dir, { recursive: true })
+})
+
+/** Writes `after` over a committed `before`, applies the picked lines and returns the index text. */
+async function applied(before, after, side, ...texts) {
+  const dir = await repo({ 'a.txt': before })
+  writeFileSync(join(dir, 'a.txt'), after)
+  if (side === 'staged') await stageFile(dir, 'a.txt')
+  const view = await fileDiff(dir, 'a.txt', side)
+  await applyLines(dir, 'a.txt', side, ids(view, ...texts), view.version)
+  const text = await indexText(dir, 'a.txt')
+  rmSync(dir, { recursive: true })
+  return text
+}
+
+test('a replaced line keeps its place among neighbours that stay', async () => {
+  assert.equal(await applied('a\nb\n', 'A\nB\n', 'unstaged', '-a', '+A'), 'A\nb\n')
+  assert.equal(await applied('a\nb\n', 'A\nB\n', 'unstaged', '-b', '+B'), 'a\nB\n')
+  assert.equal(await applied('a\nb\nc\n', 'A\nB\nC\n', 'unstaged', '-a', '+A', '-c', '+C'), 'A\nb\nC\n')
+  assert.equal(await applied('a\nb\n', 'A\nB\n', 'staged', '-a', '+A'), 'a\nB\n')
+  assert.equal(await applied('a\nb\n', 'A\nB\n', 'staged', '-b', '+B'), 'A\nb\n')
+})
+
+test('one added line of a replaced block goes after the old line it follows', async () => {
+  assert.equal(await applied('a\n', 'A\nnew\n', 'unstaged', '+new'), 'a\nnew\n')
+})
+
+test('partial changes at the end of a file without a newline', async () => {
+  assert.equal(await applied('a\nb', 'a\nb\nc', 'unstaged', '+c'), 'a\nb\nc')
+  assert.equal(await applied('a\nb', 'a\nX\nY', 'unstaged', '-b', '+X'), 'a\nX\n')
+  assert.equal(await applied('a\nb', 'a\nb\nc', 'staged', '+c'), 'a\nb\n')
+  assert.equal(await applied('x\ny', 'X\nY', 'unstaged', '-x', '+X'), 'X\ny')
+  assert.equal(await applied('x\ny', 'X\nY', 'staged', '-x', '+X'), 'x\nY')
+})
+
+test('a refused new file is not left in the index', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  writeFileSync(join(dir, 'new.txt'), 'one\n')
+  const view = await fileDiff(dir, 'new.txt', 'unstaged')
+  writeFileSync(join(dir, 'new.txt'), 'one\ntwo\n')
+  await assert.rejects(applyLines(dir, 'new.txt', 'unstaged', ids(view, '+one'), view.version), (e) => e.code === 'stale_diff')
+  assert.deepEqual((await status(dir)).unstaged, [{ path: 'new.txt', status: '?' }])
+  rmSync(dir, { recursive: true })
+})
+
+test('a name with brackets is not a pattern', async () => {
+  const dir = await repo({ 'keep.txt': 'x\n' })
+  writeFileSync(join(dir, '[id].ts'), 'a\n')
+  writeFileSync(join(dir, 'i.ts'), 'b\n')
+  await stageFile(dir, '[id].ts')
+  assert.deepEqual((await status(dir)).staged.map((f) => f.path), ['[id].ts'])
+  rmSync(dir, { recursive: true })
+})
+
+test('unstages part of a new file, whatever its name', async () => {
+  for (const name of ['new.txt', 'два слова.txt', 'tab\there.txt']) {
+    const dir = await repo({ 'keep.txt': 'x\n' })
+    writeFileSync(join(dir, name), 'one\ntwo\nthree\n')
+    await stageFile(dir, name)
+    const view = await fileDiff(dir, name, 'staged')
+    await applyLines(dir, name, 'staged', ids(view, '+two'), view.version)
+    assert.equal(await indexText(dir, name), 'one\nthree\n')
+    const rest = await fileDiff(dir, name, 'staged')
+    await applyLines(dir, name, 'staged', ids(rest, '+one', '+three'), rest.version)
+    assert.deepEqual((await status(dir)).staged, [])
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('stages part of a deleted file', async () => {
+  const dir = await repo({ 'a.txt': 'one\ntwo\nthree\n' })
+  rmSync(join(dir, 'a.txt'))
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '-two'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'one\nthree\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('unstages a partly staged file before the first commit and keeps it on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(dir, ['init', '-q', '-b', 'main'])
+  writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+two'), view.version)
+  await unstage(dir, 'a.txt')
+  assert.deepEqual(await status(dir), { staged: [], unstaged: [{ path: 'a.txt', status: '?' }] })
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\ntwo\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('unstages a partly staged file when there is a commit', async () => {
+  const dir = await repo({ 'a.txt': 'one\n' })
+  writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+two'), view.version)
+  await unstage(dir, 'a.txt')
+  assert.equal(await indexText(dir, 'a.txt'), 'one\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('counts added and removed lines, untracked files included', async () => {
+  const dir = await repo({ 'a.txt': 'one\ntwo\n' })
+  writeFileSync(join(dir, 'a.txt'), 'one\nTWO\nthree\n')
+  writeFileSync(join(dir, 'new.txt'), 'x\ny')
+  writeFileSync(join(dir, 'bin'), Buffer.from([1, 0, 2]))
+  assert.deepEqual((await statusWithCounts(dir)).unstaged, [
+    { path: 'a.txt', status: 'M', added: 2, removed: 1 },
+    { path: 'bin', status: '?' },
+    { path: 'new.txt', status: '?', added: 2, removed: 0 },
+  ])
+  await stageFile(dir, 'a.txt')
+  assert.deepEqual((await statusWithCounts(dir)).staged, [{ path: 'a.txt', status: 'M', added: 2, removed: 1 }])
+  rmSync(dir, { recursive: true })
+})
+
+test('stages and unstages a folder or everything, with and without a commit', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(empty, ['init', '-q', '-b', 'main'])
+  for (const dir of [empty, await repo({ 'keep.txt': 'x\n' })]) {
+    const staged = async () => (await status(dir)).staged.map((f) => f.path)
+    mkdirSync(join(dir, 'src/deep'), { recursive: true })
+    mkdirSync(join(dir, 'src2'))
+    for (const name of ['src/a.txt', 'src/deep/b.txt', 'src2/c.txt', 'd.txt']) writeFileSync(join(dir, name), 'x\n')
+    await stageFolder(dir, 'src')
+    assert.deepEqual(await staged(), ['src/a.txt', 'src/deep/b.txt'])
+    await stageFolder(dir, '')
+    await unstage(dir, 'src')
+    assert.deepEqual((await staged()).filter((p) => p !== 'keep.txt'), ['d.txt', 'src2/c.txt'])
+    await unstage(dir, '.')
+    assert.deepEqual(await staged(), [])
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('does not stage a folder with an unresolved conflict', async () => {
+  const dir = await repo({ 'a.txt': 'base\n' })
+  await git(dir, ['checkout', '-q', '-b', 'other'])
+  writeFileSync(join(dir, 'a.txt'), 'other\n')
+  await git(dir, ['commit', '-qam', 'other'])
+  await git(dir, ['checkout', '-q', 'main'])
+  writeFileSync(join(dir, 'a.txt'), 'main\n')
+  await git(dir, ['commit', '-qam', 'main'])
+  await git(dir, ['merge', 'other']).catch(() => {})
+  await assert.rejects(stageFolder(dir, ''), (e) => e.code === 'conflict')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  assert.equal(view.conflict, true)
+  await assert.rejects(applyLines(dir, 'a.txt', 'unstaged', [0], view.version), (e) => e.code === 'no_lines')
+  rmSync(dir, { recursive: true })
+})
+
+test('keeps bytes that are not UTF-8', async () => {
+  const dir = await repo({ 'a.txt': 'x\n' })
+  const latin = (text) => Buffer.from(text, 'latin1')
+  writeFileSync(join(dir, 'a.txt'), latin('caf\xe9\n'))
+  await stageFile(dir, 'a.txt')
+  writeFileSync(join(dir, 'a.txt'), latin('caf\xe9\none\ntwo\n'))
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+one'), view.version)
+  assert.deepEqual(await gitBytes(dir, ['show', ':a.txt']), latin('caf\xe9\none\n'))
+  rmSync(dir, { recursive: true })
+})
+
+test('stages part of a new CRLF file that git stores with LF', async () => {
+  const dir = await repo({ '.gitattributes': '* text=auto\n' })
+  writeFileSync(join(dir, 'new.txt'), 'one\r\ntwo\r\n')
+  const view = await fileDiff(dir, 'new.txt', 'unstaged')
+  await applyLines(dir, 'new.txt', 'unstaged', ids(view, '+two'), view.version)
+  assert.equal(await indexText(dir, 'new.txt'), 'two\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('restores part of a file whose removal is staged, and keeps the executable bit', async () => {
+  const dir = await repo({ 'run.sh': 'one\ntwo\n' })
+  await git(dir, ['update-index', '--chmod=+x', 'run.sh'])
+  await git(dir, ['commit', '-qm', 'executable'])
+  await git(dir, ['rm', '-q', '--cached', 'run.sh'])
+  const view = await fileDiff(dir, 'run.sh', 'staged')
+  await applyLines(dir, 'run.sh', 'staged', ids(view, '-two'), view.version)
+  assert.equal(await indexText(dir, 'run.sh'), 'two\n')
+  assert.match(await git(dir, ['ls-files', '--stage']), /^100755 /)
+  rmSync(dir, { recursive: true })
+})
+
+test('lists a file renamed on disk once, with its old name', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(root, ['init', '-q', '-b', 'main'])
+  writeFileSync(join(root, 'old.txt'), 'one\ntwo\nthree\n')
+  await git(root, ['add', '.'])
+  rmSync(join(root, 'old.txt'))
+  writeFileSync(join(root, 'new.txt'), 'one\ntwo\nthree\n')
+  await git(root, ['add', '--intent-to-add', 'new.txt']) // as after staging a part of a new file
+  const { unstaged } = await status(root)
+  assert.deepEqual(unstaged, [{ path: 'new.txt', status: 'R', from: 'old.txt' }])
+  rmSync(root, { recursive: true })
+})
+
+test('empty lines keep their sign whatever the git settings are', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(root, ['init', '-q', '-b', 'main'])
+  await git(root, ['config', 'diff.suppressBlankEmpty', 'true'])
+  writeFileSync(join(root, 'a.txt'), 'one\n\ntwo\n')
+  await git(root, ['add', '.'])
+  writeFileSync(join(root, 'a.txt'), 'one\n\nTWO\n')
+  const { lines } = await fileDiff(root, 'a.txt', 'unstaged')
+  assert.deepEqual(lines, [' one', ' ', '-two', '+TWO'])
+  rmSync(root, { recursive: true })
+})
+
+test('reports the message of git when it cannot write the index', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  await git(root, ['init', '-q', '-b', 'main'])
+  writeFileSync(join(root, 'a.txt'), 'one\n')
+  writeFileSync(join(root, '.git', 'index.lock'), '') // another git command is running
+  await assert.rejects(stageFile(root, 'a.txt'), /index\.lock/)
+  rmSync(root, { recursive: true })
+})
+
+test('tells an unchanged file, a binary file and a conflict apart', async () => {
+  const dir = await repo({ 'a.txt': 'one\n' })
+  const views = [await fileDiff(dir, 'a.txt', 'unstaged')]
+  writeFileSync(join(dir, 'a.txt'), 'one\0two\n')
+  views.push(await fileDiff(dir, 'a.txt', 'unstaged'))
+  writeFileSync(join(dir, 'a.txt'), 'three\n')
+  await putConflict(dir, 'a.txt', [1, 2, 3])
+  views.push(await fileDiff(dir, 'a.txt', 'unstaged'))
+  views.push(await fileDiff(dir, 'a.txt', 'staged'))
+
+  assert.deepEqual(views.map(({ binary, conflict, lines }) => ({ binary, conflict, lines })), [
+    { binary: false, conflict: false, lines: [] },
+    { binary: true, conflict: false, lines: [] },
+    { binary: false, conflict: true, lines: [] },
+    { binary: false, conflict: true, lines: [] },
+  ])
+  const versions = views.slice(0, 3).map((view) => view.version)
+  assert.equal(new Set(versions).size, 3) // the open tab reloads only when the version is new
+  rmSync(dir, { recursive: true })
+})
+
+test('stages a binary file and a conflict only as a whole', async () => {
+  const dir = await repo({ 'a.txt': 'one\n' })
+  writeFileSync(join(dir, 'a.txt'), 'one\0two\n')
+  const binary = await fileDiff(dir, 'a.txt', 'unstaged')
+  await assert.rejects(applyLines(dir, 'a.txt', 'unstaged', [], binary.version), { code: 'no_lines' })
+  await putConflict(dir, 'a.txt', [1, 2, 3])
+  const conflict = await fileDiff(dir, 'a.txt', 'unstaged')
+  await assert.rejects(applyLines(dir, 'a.txt', 'unstaged', [], conflict.version), { code: 'no_lines' })
+  rmSync(dir, { recursive: true })
+})
+
+test('shows the text of a file as it is', async () => {
+  const dir = await repo({ 'a.txt': '' })
+  writeFileSync(join(dir, 'a.txt'), 'größe\nold mac\rBinary files are fun\r\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  assert.equal(view.binary, false)
+  assert.deepEqual(view.lines, ['+größe', '+old mac\rBinary files are fun'])
+  rmSync(dir, { recursive: true })
+})
+
+test('a staged line goes after the old line that stays', async () => {
+  const dir = await repo({ 'a.txt': 'a\nb\n' })
+  writeFileSync(join(dir, 'a.txt'), 'A\nB\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+A'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'a\nA\nb\n')
+  rmSync(dir, { recursive: true })
+})
+
+/** Writes a conflict into the index. `stages` are the versions that exist: 1 base, 2 ours, 3 theirs. */
+async function putConflict(dir, path, stages) {
+  const blob = (await git(dir, ['hash-object', '-w', '--stdin'], { input: 'text\n' })).trim()
+  const entries = stages.map((stage) => `100644 ${blob} ${stage}\t${path}\n`)
+  const removeOld = `0 ${'0'.repeat(blob.length)}\t${path}\n`
+  await git(dir, ['update-index', '--index-info'], { input: removeOld + entries.join('') })
+}
+
+test('lists every kind of conflict once, as a conflict', async () => {
+  const kinds = { both: [1, 2, 3], bothAdded: [2, 3], bothDeleted: [1], usDeleted: [1, 3], themDeleted: [1, 2], usAdded: [2], themAdded: [3] }
+  const dir = await repo({ 'a.txt': 'a\n' })
+  for (const [name, stages] of Object.entries(kinds)) await putConflict(dir, name, stages)
+  const { staged, unstaged } = await status(dir)
+  assert.deepEqual(staged, [])
+  assert.deepEqual(unstaged, Object.keys(kinds).sort().map((path) => ({ path, status: 'U' })))
+  rmSync(dir, { recursive: true })
+})
+
+test('a conflict elsewhere does not stop a folder', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  mkdirSync(join(dir, 'app'))
+  writeFileSync(join(dir, 'app', 'x.txt'), 'x\n')
+  await putConflict(dir, 'apple/y.txt', [1, 2, 3])
+  await stageFolder(dir, 'app')
+  assert.equal(await indexText(dir, 'app/x.txt'), 'x\n')
+  await assert.rejects(stageFolder(dir, 'apple'), { code: 'conflict', message: /apple\/y\.txt/ })
+  rmSync(dir, { recursive: true })
+})
+
+test('lists staged and unstaged changes apart, renames and copies with the old name', async () => {
+  const text = 'one\ntwo\nthree\nfour\n'
+  const dir = await repo({ 'a.txt': text, 'b.txt': 'b\n', 'source.txt': text + 'five\n' })
+  await git(dir, ['config', 'status.renames', 'copies'])
+  await git(dir, ['mv', 'a.txt', 'moved.txt'])
+  writeFileSync(join(dir, 'source.txt'), text + 'six\n')
+  writeFileSync(join(dir, 'copy.txt'), text + 'five\n')
+  await git(dir, ['add', '.'])
+  writeFileSync(join(dir, 'b.txt'), 'B\n')
+  const { staged, unstaged } = await status(dir)
+  assert.deepEqual(staged, [
+    { path: 'copy.txt', status: 'C', from: 'source.txt' },
+    { path: 'moved.txt', status: 'R', from: 'a.txt' },
+    { path: 'source.txt', status: 'M' },
+  ])
+  assert.deepEqual(unstaged, [{ path: 'b.txt', status: 'M' }])
+  rmSync(dir, { recursive: true })
+})
+
+test('counts lines only where that makes sense', async () => {
+  const dir = await repo({ 'binary.dat': 'a\0', 'tab\there.txt': 'a\n' })
+  writeFileSync(join(dir, 'binary.dat'), 'b\0')
+  writeFileSync(join(dir, 'tab\there.txt'), 'a\nb\n')
+  writeFileSync(join(dir, 'new-end.txt'), 'a\nb\n')
+  writeFileSync(join(dir, 'new-no-end.txt'), 'a\nb')
+  writeFileSync(join(dir, 'new-limit.txt'), 'a'.repeat(1024 * 1024))
+  writeFileSync(join(dir, 'new-too-big.txt'), 'a'.repeat(1024 * 1024 + 1))
+  const { unstaged } = await statusWithCounts(dir)
+  assert.deepEqual(unstaged, [
+    { path: 'binary.dat', status: 'M' },
+    { path: 'tab\there.txt', status: 'M', added: 1, removed: 0 },
+    { path: 'new-end.txt', status: '?', added: 2, removed: 0 },
+    { path: 'new-limit.txt', status: '?', added: 1, removed: 0 },
+    { path: 'new-no-end.txt', status: '?', added: 2, removed: 0 },
+    { path: 'new-too-big.txt', status: '?' },
+  ])
+  rmSync(dir, { recursive: true })
+})
+
+test('says why git did not start', async () => {
+  await assert.rejects(git('/no/such/folder', ['status']), /ENOENT/)
+})

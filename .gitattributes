@@ -1,0 +1,6 @@
+* text=auto eol=lf
+# Built from npm packages, see vendor/README.md
+vendor/*.js -diff linguist-vendored
+vendor/*.css -diff linguist-vendored
+*.ttf binary
+*.png binary
