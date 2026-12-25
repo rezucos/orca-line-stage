@@ -6,6 +6,7 @@ import './node_modules/monaco-editor/esm/vs/editor/contrib/bracketMatching/brows
 import './node_modules/monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard.js'
 import './node_modules/monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu.js'
 import './node_modules/monaco-editor/esm/vs/editor/contrib/find/browser/findController.js'
+import './node_modules/monaco-editor/esm/vs/editor/contrib/multicursor/browser/multicursor.js' // marks other places with the selected text
 import './node_modules/monaco-editor/esm/vs/editor/contrib/wordOperations/browser/wordOperations.js'
 import './node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css'
 

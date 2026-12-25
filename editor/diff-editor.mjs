@@ -79,6 +79,10 @@ export function setInline(isInline) {
   oldSide.updateOptions({ glyphMargin: !isInline })
 }
 
+export function setOldLineNumbers(isVisible) {
+  oldSide.updateOptions({ lineNumbers: isVisible ? 'on' : 'off' })
+}
+
 export function setFont(font) {
   diffEditor.updateOptions({
     fontFamily: font.cssFontFamily,

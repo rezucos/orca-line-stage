@@ -5,6 +5,7 @@
 // have and write it there.
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fail } from './errors.mjs'
 import { git, gitBytes, stageFile, unstage } from './git.mjs'
@@ -16,16 +17,21 @@ const DIFF = [
 
 /**
  * What the diff tab shows. `lines` are the lines of the diff with their sign: ' ' for a line in both
- * versions, '-' removed, '+' added. The position in `lines` is the id of a line.
+ * versions, '-' removed, '+' added. The position in `lines` is the id of a line. Without changes the
+ * lines are the whole file, all of them with ' '.
  */
 export async function fileDiff(root, path, side) {
   const { diff } = await readDiff(root, path, side)
-  return {
-    version: versionOf(diff),
-    binary: isBinary(diff),
-    conflict: isConflict(diff),
-    lines: diffLines(diff).map(toReadable),
+  const binary = isBinary(diff)
+  const conflict = isConflict(diff)
+
+  const changedLines = diffLines(diff)
+  if (changedLines.length > 0 || binary || conflict) {
+    return { version: versionOf(diff), binary, conflict, lines: changedLines.map(toReadable) }
   }
+
+  const lines = await unchangedLines(root, path)
+  return { version: hash(lines), binary, conflict, lines: lines.map(toReadable) }
 }
 
 /**
@@ -71,6 +77,22 @@ async function readDiff(root, path, side) {
   return { diff: bytes.toString('latin1'), untracked: true }
 }
 
+/** The file as lines of a diff without changes. Empty when there is no text to show. */
+async function unchangedLines(root, path) {
+  const bytes = await readFromIndex(root, path).catch(() => readFile(join(root, path))).catch(() => null)
+  if (!bytes || bytes.length === 0 || bytes.includes(0)) return [] // deleted, empty or binary
+
+  const lines = bytes.toString('latin1').split('\n').map((line) => ' ' + line)
+  const endsWithNewline = lines.at(-1) === ' '
+  if (endsWithNewline) lines.pop()
+  else lines.push('\\ No newline at end of file')
+  return lines
+}
+
+function readFromIndex(root, path) {
+  return gitBytes(root, ['cat-file', 'blob', `:0:${path}`])
+}
+
 const isBinary = (diff) => /^Binary files /m.test(diffHeader(diff))
 const isConflict = (diff) => diff.startsWith('diff --cc ') || diff.startsWith('* Unmerged path ')
 
@@ -93,8 +115,11 @@ function diffLines(diff) {
 
 /** Changes with everything the tab shows. A binary file and a conflict have no lines, so they count too. */
 function versionOf(diff) {
-  const content = JSON.stringify([isBinary(diff), isConflict(diff), diffLines(diff)])
-  return createHash('sha256').update(content).digest('hex')
+  return hash([isBinary(diff), isConflict(diff), diffLines(diff)])
+}
+
+function hash(value) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
 function toReadable(line) {

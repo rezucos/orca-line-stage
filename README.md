@@ -13,6 +13,7 @@ into the next commit: one change, a few selected lines, or a single line.
 - **Stage selected lines**: select them and press the button that appears.
 - **VS Code's diff view**, side by side or inline, with syntax highlighting for 27 languages.
 - **Changed files as a tree**, split into Changes and Staged. Stage a file, a folder or everything at once.
+- **Find what you select**: other places with the selected text are marked, and `Ctrl+F` searches for it.
 - **New files too**: a file git does not track yet can be staged line by line.
 
 ## Install

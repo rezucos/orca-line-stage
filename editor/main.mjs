@@ -1,6 +1,6 @@
 // The diff tab: loads the diff of one file, shows it and stages what the person picks.
 import { readDiff } from './changes.mjs'
-import { diffEditor, setFont, setInline, showDiff } from './diff-editor.mjs'
+import { diffEditor, setFont, setInline, setOldLineNumbers, showDiff } from './diff-editor.mjs'
 import { followOrcaTheme, setUpHighlighting } from './highlighting.mjs'
 import { languageOf } from './languages.mjs'
 import { onStageButton, redraw, setButtonsFor } from './stage-buttons.mjs'
@@ -12,6 +12,7 @@ let target = null // the file to show: { root, path, side: 'staged' | 'unstaged'
 let shownTarget = null // the file on screen
 let shownVersion = null // the version of its diff
 let isInline = false
+let hasChanges = true
 let isBusy = false
 
 function request(name, input) {
@@ -90,9 +91,10 @@ async function show(diff, isReload) {
   const reason =
     (diff.binary && `Binary file: ${verb} it as a whole.`) ||
     (diff.conflict && 'Resolve the conflict in this file first.') ||
-    (diff.lines.length === 0 && `No changes left to ${verb} in this file.`)
+    (diff.lines.length === 0 && 'No changes, and no text to show.')
   if (reason) {
     setButtonsFor([], target.side)
+    setHasChanges(true) // a binary file still has its button
     showMessage(reason)
     return
   }
@@ -100,6 +102,7 @@ async function show(diff, isReload) {
   const wasShown = element('message').hidden
   const changes = readDiff(diff.lines)
   showMessage(null)
+  setHasChanges(changes.blocks.length > 0)
   await showDiff(changes, languageOf(target.path), { keepScroll: isReload && wasShown })
   setButtonsFor(changes.blocks, target.side)
 }
@@ -155,9 +158,17 @@ function showHeader() {
   setIcon(wholeFile, isStaged ? 'remove' : 'add')
 }
 
+/** A file without changes is shown once, not side by side with itself, and there is nothing to press. */
+function setHasChanges(value) {
+  hasChanges = value
+  for (const id of ['previous', 'next', 'switch-view', 'whole-file']) element(id).hidden = !hasChanges
+  setInline(isInline || !hasChanges)
+  setOldLineNumbers(hasChanges)
+}
+
 function switchView(toInline) {
   isInline = toInline
-  setInline(isInline)
+  setInline(isInline || !hasChanges)
   element('switch-view').title = isInline ? 'Switch to Side by Side View' : 'Switch to Inline View'
   setIcon(element('switch-view'), isInline ? 'split-horizontal' : 'list-flat')
   redraw()

@@ -348,7 +348,7 @@ test('tells an unchanged file, a binary file and a conflict apart', async () => 
   views.push(await fileDiff(dir, 'a.txt', 'staged'))
 
   assert.deepEqual(views.map(({ binary, conflict, lines }) => ({ binary, conflict, lines })), [
-    { binary: false, conflict: false, lines: [] },
+    { binary: false, conflict: false, lines: [' one'] },
     { binary: true, conflict: false, lines: [] },
     { binary: false, conflict: true, lines: [] },
     { binary: false, conflict: true, lines: [] },
@@ -457,4 +457,43 @@ test('counts lines only where that makes sense', async () => {
 
 test('says why git did not start', async () => {
   await assert.rejects(git('/no/such/folder', ['status']), /ENOENT/)
+})
+
+test('shows the whole file when all its changes are staged', async () => {
+  const dir = await repo({ 'a.txt': 'one\n' })
+  const linesAfterStaging = async (text) => {
+    writeFileSync(join(dir, 'a.txt'), text)
+    await stageFile(dir, 'a.txt')
+    return fileDiff(dir, 'a.txt', 'unstaged')
+  }
+  const first = await linesAfterStaging('größe\n\ntwo\n')
+  const second = await linesAfterStaging('größe\r\ntwo')
+  assert.deepEqual(first.lines, [' größe', ' ', ' two'])
+  assert.deepEqual(second.lines, [' größe', ' two', '\\ No newline at end of file'])
+  assert.notEqual(first.version, second.version)
+  rmSync(dir, { recursive: true })
+})
+
+test('shows a new file from the disk after it was unstaged', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  writeFileSync(join(dir, 'new.txt'), 'new\n')
+  assert.deepEqual((await fileDiff(dir, 'new.txt', 'staged')).lines, [' new'])
+  rmSync(dir, { recursive: true })
+})
+
+test('has no lines for a file without text', async () => {
+  const dir = await repo({ 'binary.dat': 'a\0b', 'empty.txt': '', 'gone.txt': 'x\n' })
+  rmSync(join(dir, 'gone.txt'))
+  await stageFile(dir, 'gone.txt')
+  for (const path of ['binary.dat', 'empty.txt', 'gone.txt']) {
+    assert.deepEqual((await fileDiff(dir, path, 'unstaged')).lines, [], path)
+  }
+  rmSync(dir, { recursive: true })
+})
+
+test('shows the staged version of a file, not the one on the disk', async () => {
+  const dir = await repo({ 'a.txt': 'one\ntwo\n' })
+  writeFileSync(join(dir, 'a.txt'), 'changed on disk\n')
+  assert.deepEqual((await fileDiff(dir, 'a.txt', 'staged')).lines, [' one', ' two'])
+  rmSync(dir, { recursive: true })
 })
