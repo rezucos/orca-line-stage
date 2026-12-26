@@ -1,10 +1,10 @@
 #!/bin/sh
 # Mutation tests: Stryker breaks the code in small ways and checks that the tests notice it.
 #
-#   build/mutation.sh                                 everything, about half an hour
+#   build/mutation.sh                                 everything, an hour or two
 #   build/mutation.sh src/diff.mjs panel/tree.mjs     only these files
 #
-# The code of the diff tab is tested in Chrome, that is the slow part.
+# The code of the diff tab is tested in Chrome, that is the slow part. All results are in one report.
 set -eu
 
 STRYKER=10.2.0
@@ -35,9 +35,10 @@ npm install --no-audit --no-fund --silent "@stryker-mutator/core@$STRYKER"
 
 # In a terminal there is a progress bar, elsewhere a line from time to time.
 if [ -t 1 ]; then progress=progress-bar; else progress=progress-append-only; fi
-reports=""
+report="$copy/reports/mutation.html"
+results=""
 
-# run <name of the report> <how many at once> <files> <tests>
+# run <name of the results> <how many at once> <files> <tests>
 run() {
   mutate=$(printf '"%s",' $3)
   cat > stryker.config.json <<END
@@ -46,10 +47,10 @@ run() {
   "testRunner": "command",
   "commandRunner": { "command": "node build/stop-at-first-failure.mjs $4" },
   "mutate": [${mutate%,}],
-  "reporters": ["html", "clear-text", "$progress"],
+  "reporters": ["json", "clear-text", "$progress"],
   "clearTextReporter": { "reportMutants": false, "reportTests": false },
   "logLevel": "warn",
-  "htmlReporter": { "fileName": "reports/$1.html" },
+  "jsonReporter": { "fileName": "reports/$1.json" },
   "concurrency": $2,
   "timeoutMS": 40000,
   "ignorePatterns": ["tmp", "reports"]
@@ -58,7 +59,8 @@ END
   echo
   echo "Testing$3"
   node node_modules/@stryker-mutator/core/bin/stryker.js run
-  reports="$reports $copy/reports/$1.html"
+  results="$results reports/$1.json"
+  node build/join-reports.mjs "$report" $results # after every run, in case the next one is stopped
 }
 
 [ -z "$logic" ] || run logic 8 "$logic" "test/git.test.mjs test/changes.test.mjs test/tree.test.mjs test/worker.test.mjs"
@@ -66,7 +68,7 @@ END
 
 echo
 echo "Every place the tests did not notice:"
-for report in $reports; do echo "  $report"; done
+echo "  $report"
 
 # Only a person can answer.
 if [ -t 0 ] && [ -t 1 ]; then
@@ -76,7 +78,7 @@ if [ -t 0 ] && [ -t 1 ]; then
     [nN]*) ;;
     *)
       if command -v xdg-open > /dev/null; then open_with=xdg-open; else open_with=open; fi
-      for report in $reports; do nohup "$open_with" "$report" > /dev/null 2>&1 & done
+      nohup "$open_with" "$report" > /dev/null 2>&1 &
       ;;
   esac
 fi
