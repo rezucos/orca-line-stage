@@ -57,7 +57,8 @@ header {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#folder {
+#folder,
+#old-name {
   margin-left: 4px;
   font-size: 12px;
   color: var(--quiet-text);
@@ -102,6 +103,12 @@ main {
   background: var(--background);
 }
 
+/* The signs + and − of changed lines stand in the middle between the line numbers and the code */
+#editor .insert-sign,
+#editor .delete-sign {
+  justify-content: center;
+}
+
 /* "+" and "−" beside the changes */
 .stage-buttons {
   position: absolute;
@@ -115,8 +122,8 @@ main {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -126,7 +133,7 @@ main {
   pointer-events: auto;
 }
 .stage-button .codicon {
-  font-size: 14px;
+  font-size: 12px;
 }
 .stage-button:hover,
 .stage-button.for-selection {

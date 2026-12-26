@@ -1,6 +1,6 @@
 // The diff tab: loads the diff of one file, shows it and stages what the person picks.
 import { readDiff } from './changes.mjs'
-import { diffEditor, setFont, setInline, setOldLineNumbers, showDiff } from './diff-editor.mjs'
+import { diffEditor, setFont, setView, showDiff } from './diff-editor.mjs'
 import { followOrcaTheme, setUpHighlighting } from './highlighting.mjs'
 import { languageOf } from './languages.mjs'
 import { onStageButton, redraw, setButtonsFor } from './stage-buttons.mjs'
@@ -8,7 +8,7 @@ import './select-removed-lines.mjs'
 
 const element = (id) => document.getElementById(id)
 
-let target = null // the file to show: { root, path, side: 'staged' | 'unstaged' }
+let target = null // the file to show: { root, path, side: 'staged' | 'unstaged', from: old name or null }
 let shownTarget = null // the file on screen
 let shownVersion = null // the version of its diff
 let isInline = false
@@ -21,10 +21,10 @@ function request(name, input) {
 
 // ---- Loading
 
-function openTarget({ root, path, side }) {
-  const isSame = target?.root === root && target.path === path && target.side === side
+function openTarget({ root, path, side, from = null }) {
+  const isSame = target?.root === root && target.path === path && target.side === side && target.from === from
   if (!isSame) {
-    target = { root, path, side }
+    target = { root, path, side, from }
     showHeader()
     showError(null)
     showMessage('Loading…')
@@ -87,6 +87,8 @@ async function fetchDiff(knownVersion) {
 }
 
 async function show(diff, isReload) {
+  element('old-name').textContent = diff.renamedFrom ? `← ${diff.renamedFrom}` : ''
+
   const verb = target.side === 'staged' ? 'unstage' : 'stage'
   const reason =
     (diff.binary && `Binary file: ${verb} it as a whole.`) ||
@@ -103,6 +105,7 @@ async function show(diff, isReload) {
   const changes = readDiff(diff.lines)
   showMessage(null)
   setHasChanges(changes.blocks.length > 0)
+  if (diff.renamedFrom) element('whole-file').hidden = false // the new name can be staged
   await showDiff(changes, languageOf(target.path), { keepScroll: isReload && wasShown })
   setButtonsFor(changes.blocks, target.side)
 }
@@ -151,6 +154,7 @@ function showHeader() {
   const nameStart = target.path.lastIndexOf('/') + 1
   element('file-name').textContent = `${target.path.slice(nameStart)} (${isStaged ? 'Index' : 'Working Tree'})`
   element('folder').textContent = target.path.slice(0, nameStart)
+  element('old-name').textContent = ''
   element('title').title = target.path
 
   const wholeFile = element('whole-file')
@@ -162,13 +166,17 @@ function showHeader() {
 function setHasChanges(value) {
   hasChanges = value
   for (const id of ['previous', 'next', 'switch-view', 'whole-file']) element(id).hidden = !hasChanges
-  setInline(isInline || !hasChanges)
-  setOldLineNumbers(hasChanges)
+  updateView()
+}
+
+function updateView() {
+  if (!hasChanges) setView('plain')
+  else setView(isInline ? 'inline' : 'side-by-side')
 }
 
 function switchView(toInline) {
   isInline = toInline
-  setInline(isInline || !hasChanges)
+  updateView()
   element('switch-view').title = isInline ? 'Switch to Side by Side View' : 'Switch to Inline View'
   setIcon(element('switch-view'), isInline ? 'split-horizontal' : 'list-flat')
   redraw()

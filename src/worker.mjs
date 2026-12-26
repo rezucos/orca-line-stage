@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { applyLines, fileDiff } from './diff.mjs'
 import { fail } from './errors.mjs'
-import { repoRoot, stageFile, stageFolder, statusWithCounts, unstage } from './git.mjs'
+import { repoRoot, stageFile, stageFolder, statusWithCounts, unstageFile, unstageFolder } from './git.mjs'
 
 // Orca can open a tab only for a file inside the workspace. This small file tells the tab which diff to
 // show. Its folder has a .gitignore of its own, so git does not see it.
@@ -53,7 +53,7 @@ export default function activate(orca) {
     return repo
   }
 
-  // ---- Reading
+  // ---- Reading. In a request about a file `from` is its old name, or null.
 
   orca.panels.handle('status', async () => {
     const { root, workspace, name } = await currentRepo()
@@ -63,7 +63,7 @@ export default function activate(orca) {
 
   orca.panels.handle('openDiff', async (request) => {
     const { root, workspace } = await repoOf(request)
-    const target = { root, path: request.path, side: request.side }
+    const target = { root, path: request.path, side: request.side, from: request.from ?? null }
 
     const folder = join(workspace.path, TAB_FOLDER)
     await mkdir(folder, { recursive: true })
@@ -80,7 +80,7 @@ export default function activate(orca) {
   // `shownVersion` is the version of the diff the tab has, so an unchanged one is not sent again.
   orca.panels.handle('diff', async (request) => {
     const { root } = await repoOf(request)
-    const diff = await fileDiff(root, request.path, request.side)
+    const diff = await fileDiff(root, request.path, request.side, request.from)
     if (diff.version === request.shownVersion) return { unchanged: true }
 
     const json = JSON.stringify(diff)
@@ -106,9 +106,11 @@ export default function activate(orca) {
     })
   }
 
-  handleChange('applyLines', (root, { path, side, lineIds, version }) => applyLines(root, path, side, lineIds, version))
-  handleChange('stageFile', (root, { path }) => stageFile(root, path))
-  handleChange('unstageFile', (root, { path }) => unstage(root, path))
+  handleChange('applyLines', (root, { path, side, lineIds, version, from }) =>
+    applyLines(root, path, side, lineIds, version, from),
+  )
+  handleChange('stageFile', (root, { path, from }) => stageFile(root, path, from))
+  handleChange('unstageFile', (root, { path, from }) => unstageFile(root, path, from))
   handleChange('stageFolder', (root, { path }) => stageFolder(root, path))
-  handleChange('unstageFolder', (root, { path }) => unstage(root, path || '.'))
+  handleChange('unstageFolder', (root, { path }) => unstageFolder(root, path))
 }

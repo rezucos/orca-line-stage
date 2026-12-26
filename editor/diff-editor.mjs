@@ -59,6 +59,7 @@ export const diffEditor = monaco.editor.createDiffEditor(document.getElementById
   readOnly: true,
   domReadOnly: true,
   glyphMargin: true, // the place for the "+" buttons
+  lineDecorationsWidth: 26, // the place for the signs + and −, with a gap before the code
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   renderMarginRevertIcon: false,
@@ -74,14 +75,21 @@ export const diffEditor = monaco.editor.createDiffEditor(document.getElementById
 export const oldSide = diffEditor.getOriginalEditor()
 export const newSide = diffEditor.getModifiedEditor()
 
-export function setInline(isInline) {
-  diffEditor.updateOptions({ renderSideBySide: !isInline })
-  oldSide.updateOptions({ glyphMargin: !isInline })
+/**
+ * Chooses what is on screen: 'side-by-side', 'inline' or 'plain', a file without changes.
+ *
+ * In the inline view Monaco puts the numbers of the old side to the left of the new side. The buttons
+ * go before both of them, so there the old side has the place for them.
+ */
+export function setView(view) {
+  diffEditor.updateOptions({ renderSideBySide: view === 'side-by-side' })
+  oldSide.updateOptions({ glyphMargin: view !== 'plain', lineNumbers: view === 'plain' ? 'off' : 'on' })
+  newSide.updateOptions({ glyphMargin: view === 'side-by-side' })
+  sideOfButtons = view === 'inline' ? oldSide : newSide
 }
 
-export function setOldLineNumbers(isVisible) {
-  oldSide.updateOptions({ lineNumbers: isVisible ? 'on' : 'off' })
-}
+/** The side where the buttons of the new side are drawn. */
+export let sideOfButtons = newSide
 
 export function setFont(font) {
   diffEditor.updateOptions({
@@ -105,6 +113,8 @@ export async function showDiff({ oldText, newText, blocks }, language, { keepScr
   const viewModel = diffEditor.createViewModel({ original: oldModel, modified: newModel })
   await viewModel.waitForDiff()
 
+  fitLineNumbers(Math.max(oldModel.getLineCount(), newModel.getLineCount()))
+
   const scrollTop = newSide.getScrollTop()
   const scrollLeft = newSide.getScrollLeft()
   diffEditor.setModel(viewModel)
@@ -115,6 +125,13 @@ export async function showDiff({ oldText, newText, blocks }, language, { keepScr
   shown?.oldModel.dispose()
   shown?.newModel.dispose()
   shown = { viewModel, oldModel, newModel }
+}
+
+/** Keeps an empty place of one digit before the longest number, so that the two columns do not touch. */
+function fitLineNumbers(lineCount) {
+  const lineNumbersMinChars = Math.max(4, String(lineCount).length + 1)
+  oldSide.updateOptions({ lineNumbersMinChars })
+  newSide.updateOptions({ lineNumbersMinChars })
 }
 
 /** The inline view copies the colours of removed lines only once, so they have to be ready by then. */

@@ -90,6 +90,9 @@ header {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.old-name {
+  color: var(--orca-muted-foreground);
+}
 .row button {
   display: none;
   flex: none;

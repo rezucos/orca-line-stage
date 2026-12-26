@@ -9,7 +9,7 @@ newSide.onMouseDown(({ target, event }) => {
   const isBetweenLines = target.type === CONTENT_VIEW_ZONE || target.type === GUTTER_VIEW_ZONE
   if (!isBetweenLines || !event.leftButton) return
 
-  const lineAbove = target.detail.afterLineNumber // 0 at the top of the file
+  const lineAbove = target.detail.positionBefore?.lineNumber ?? 0 // 0 at the top of the file
   const lineBelow = Math.min(lineAbove + 1, newSide.getModel().getLineCount())
   const startForDraggingDown = lineAbove === 0 ? new monaco.Position(1, 1) : endOfLine(lineAbove)
   const startForDraggingUp = endOfLine(lineBelow)

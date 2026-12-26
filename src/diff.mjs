@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fail } from './errors.mjs'
-import { git, gitBytes, stageFile, unstage } from './git.mjs'
+import { git, gitBytes, stageFile, unstageFile } from './git.mjs'
 
 const DIFF = [
   '-c', 'diff.suppressBlankEmpty=false', // otherwise empty lines could come without their sign
@@ -19,33 +19,36 @@ const DIFF = [
  * What the diff tab shows. `lines` are the lines of the diff with their sign: ' ' for a line in both
  * versions, '-' removed, '+' added. The position in `lines` is the id of a line. Without changes the
  * lines are the whole file, all of them with ' '.
+ *
+ * `from` is the old name of a renamed file. The answer has it only while the file is still a renamed one.
  */
-export async function fileDiff(root, path, side) {
-  const { diff } = await readDiff(root, path, side)
+export async function fileDiff(root, path, side, from) {
+  const { diff, renamedFrom } = await readDiff(root, path, side, from)
   const binary = isBinary(diff)
   const conflict = isConflict(diff)
 
   const changedLines = diffLines(diff)
   if (changedLines.length > 0 || binary || conflict) {
-    return { version: versionOf(diff), binary, conflict, lines: changedLines.map(toReadable) }
+    return { version: versionOf(diff, renamedFrom), renamedFrom, binary, conflict, lines: changedLines.map(toReadable) }
   }
 
   const lines = await unchangedLines(root, path)
-  return { version: hash(lines), binary, conflict, lines: lines.map(toReadable) }
+  return { version: hash([renamedFrom, lines]), renamedFrom, binary, conflict, lines: lines.map(toReadable) }
 }
 
 /**
  * Stages the given lines, or unstages them when `side` is 'staged'. `version` tells which diff the
  * person was looking at: if the file has changed since, nothing is done.
  */
-export async function applyLines(root, path, side, lineIds, version) {
-  let { diff, untracked } = await readDiff(root, path, side)
-  if (versionOf(diff) !== version) fail('stale_diff', 'The file changed since the diff was shown. Try again.')
+export async function applyLines(root, path, side, lineIds, version, from) {
+  let { diff, untracked, renamedFrom } = await readDiff(root, path, side, from)
+  if (versionOf(diff, renamedFrom) !== version) fail('stale_diff', 'The file changed since the diff was shown. Try again.')
   if (isBinary(diff) || isConflict(diff)) fail('no_lines', 'This file can only be staged as a whole.')
 
   if (allChangesPicked(diff, lineIds)) {
-    await (side === 'staged' ? unstage(root, path) : stageFile(root, path))
-    return
+    if (side === 'unstaged') return stageFile(root, path, renamedFrom)
+    // Unstaging a renamed file would bring its old name back too, but only lines were picked.
+    if (!renamedFrom) return unstageFile(root, path)
   }
 
   if (untracked) {
@@ -53,20 +56,25 @@ export async function applyLines(root, path, side, lineIds, version) {
     await git(root, ['add', '--intent-to-add', '--', path])
     diff = (await readDiff(root, path, side)).diff
   }
-  await writeToIndex(root, path, textForIndex(diff, lineIds, side))
+  await writeToIndex(root, path, textForIndex(diff, lineIds, side), renamedFrom)
 }
 
 // ---- Reading a diff
 
 // Diffs are kept as latin1 strings: every byte is one character, so a file in any encoding survives.
-async function readDiff(root, path, side) {
+async function readDiff(root, path, side, from) {
+  if (from && (await isRenamed(root, path, side, from))) {
+    const versions = side === 'staged' ? [`HEAD:${from}`, `:0:${path}`] : [`:0:${from}`, '--', path]
+    const bytes = await gitBytes(root, [...DIFF, ...versions])
+    return { diff: bytes.toString('latin1'), untracked: false, renamedFrom: from }
+  }
+
   if (side === 'staged') {
     const bytes = await gitBytes(root, [...DIFF, '--cached', '--', path])
     return { diff: bytes.toString('latin1'), untracked: false }
   }
 
-  const isKnown = (await git(root, ['ls-files', '--', path])) !== ''
-  if (isKnown || !existsSync(join(root, path))) {
+  if ((await isInIndex(root, path)) || !existsSync(join(root, path))) {
     const bytes = await gitBytes(root, [...DIFF, '--', path])
     return { diff: bytes.toString('latin1'), untracked: false }
   }
@@ -75,6 +83,32 @@ async function readDiff(root, path, side) {
   // With --no-index the exit code 1 means "the files differ".
   const bytes = await gitBytes(root, [...DIFF, '--no-index', '--', '/dev/null', path], { okCodes: [0, 1] })
   return { diff: bytes.toString('latin1'), untracked: true }
+}
+
+/** The tab may stay open for long, so what was a renamed file when it was opened may not be one now. */
+async function isRenamed(root, path, side, from) {
+  const isOldInIndex = await isInIndex(root, from)
+  if (side === 'staged') {
+    return !isOldInIndex && (await isInIndex(root, path)) && (await sizeOf(root, `HEAD:${from}`)) !== null
+  }
+
+  const isMovedOnDisk = existsSync(join(root, path)) && !existsSync(join(root, from))
+  // After `git add --intent-to-add` the index has the new file, but empty.
+  const isNew = !(await sizeOf(root, `:0:${path}`))
+  return isOldInIndex && isMovedOnDisk && isNew
+}
+
+async function isInIndex(root, path) {
+  return (await git(root, ['ls-files', '--', path])) !== ''
+}
+
+/** Size of a file in a commit or the index, null when it is not there. */
+async function sizeOf(root, name) {
+  try {
+    return Number(await git(root, ['cat-file', '-s', name]))
+  } catch {
+    return null
+  }
 }
 
 /** The file as lines of a diff without changes. Empty when there is no text to show. */
@@ -114,8 +148,8 @@ function diffLines(diff) {
 }
 
 /** Changes with everything the tab shows. A binary file and a conflict have no lines, so they count too. */
-function versionOf(diff) {
-  return hash([isBinary(diff), isConflict(diff), diffLines(diff)])
+function versionOf(diff, renamedFrom) {
+  return hash([renamedFrom, isBinary(diff), isConflict(diff), diffLines(diff)])
 }
 
 function hash(value) {
@@ -183,15 +217,22 @@ function joinLines(lines) {
   return lines.map((line, i) => (line.endsWith('\n') || i === lines.length - 1 ? line : line + '\n')).join('')
 }
 
-async function writeToIndex(root, path, text) {
-  const mode = await fileMode(root, path)
+/** `renamedFrom` is the old name of the file, it leaves the index. */
+async function writeToIndex(root, path, text, renamedFrom) {
+  const mode = await fileMode(root, path, renamedFrom)
   const input = Buffer.from(text, 'latin1')
   const blob = (await git(root, ['hash-object', '-w', '--stdin'], { input })).trim()
-  await git(root, ['update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`])
+
+  const entries = [`${mode} ${blob}\t${path}\0`]
+  if (renamedFrom) entries.unshift(`0 ${'0'.repeat(blob.length)}\t${renamedFrom}\0`) // mode 0 removes it
+  await git(root, ['update-index', '-z', '--index-info'], { input: entries.join('') })
 }
 
-/** File mode such as 100644, from the index or, for a file whose removal is staged, from the last commit. */
-async function fileMode(root, path) {
-  const entry = (await git(root, ['ls-files', '--stage', '--', path])) || (await git(root, ['ls-tree', 'HEAD', '--', path]))
+/** File mode such as 100644: from the index or, for a file whose removal is staged, from the last commit. */
+async function fileMode(root, path, renamedFrom) {
+  const entry =
+    (await git(root, ['ls-files', '--stage', '--', path])) ||
+    (renamedFrom && (await git(root, ['ls-files', '--stage', '--', renamedFrom]))) ||
+    (await git(root, ['ls-tree', 'HEAD', '--', path]))
   return entry.split(' ')[0]
 }

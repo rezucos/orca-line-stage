@@ -1,6 +1,6 @@
 # Line Stage
 
-Stage and unstage single lines in [Orca](https://onorca.dev), the way VS Code does it.
+Stage and unstage single lines in [Orca](https://onorca.dev), the way VS Code does it. And even better.
 
 ![A diff with a "+" beside each change, and the list of changed files](docs/screenshot.png)
 
@@ -14,6 +14,7 @@ into the next commit: one change, a few selected lines, or a single line.
 - **VS Code's diff view**, side by side or inline, with syntax highlighting for 27 languages.
 - **Changed files as a tree**, split into Changes and Staged. Stage a file, a folder or everything at once.
 - **Find what you select**: other places with the selected text are marked, and `Ctrl+F` searches for it.
+- **Renamed files** are one row with `R`, and their diff shows only what has changed inside.
 - **New files too**: a file git does not track yet can be staged line by line.
 
 ## Install
@@ -46,6 +47,18 @@ Open a file from **Staged** to unstage its lines in the same way.
 
 When a line was replaced, its old and new versions are staged together.
 
+### Stage only some lines
+
+Select the lines you want. Here two lines go into the commit and the debug output stays out of it:
+
+![Two selected lines with a blue "+" beside them](docs/select-lines.png)
+
+### Find text
+
+Select a word to see where else it is used, and press `Ctrl+F` to go through all the places:
+
+![The search field and the marked places in the code](docs/search.png)
+
 ## Access and privacy
 
 The plugin runs `git` on your computer with your user account. It sends nothing over the network. Staging
@@ -63,7 +76,8 @@ delete it at any time.
 ## Development
 
 ```sh
-node --test test/                # run the tests
+node --test test/*.test.mjs      # run the tests; the ones of the diff tab need Chrome
+build/mutation.sh                # check the tests themselves with Stryker; needs npm
 orca plugin install .            # install from this folder
 build/build.sh                   # rebuild vendor/ after changing build/; needs npm
 ```

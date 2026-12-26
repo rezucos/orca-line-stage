@@ -15,7 +15,7 @@ function newRepo(name) {
     unstaged: [],
     problem: null, // why there is no list, for example "not inside a Git repository"
     isLoaded: false,
-    openFile: null, // { path, side } of the file in the diff tab
+    openFile: null, // { path, side, from } of the file in the diff tab, see openFile below
     folded: new Set(['staged']), // folded sections and folders
   }
 }
@@ -100,13 +100,14 @@ function showError(error) {
 // ---- What the person does
 
 const actions = {
-  openFile(file) {
-    repo.openFile = file
+  // `from` is the old name of a renamed file. Without one it is null: Orca refuses undefined.
+  openFile({ path, side, from = null }) {
+    repo.openFile = { path, side, from }
     draw()
-    send('openDiff', file)
+    send('openDiff', repo.openFile)
   },
-  stage: (kind, path) => send(`stage${kind}`, { path }),
-  unstage: (kind, path) => send(`unstage${kind}`, { path }),
+  stage: (kind, { path, from = null }) => send(`stage${kind}`, { path, from }),
+  unstage: (kind, { path, from = null }) => send(`unstage${kind}`, { path, from }),
   toggleFolded(key) {
     if (repo.folded.has(key)) repo.folded.delete(key)
     else repo.folded.add(key)

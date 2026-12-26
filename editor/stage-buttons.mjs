@@ -1,9 +1,9 @@
 // The "+" and "−" buttons beside the code: one for each block of changes, or one for the selected lines.
 import { monaco } from '../vendor/monaco.js'
 import { changesInLines } from './changes.mjs'
-import { diffEditor, newSide, oldSide } from './diff-editor.mjs'
+import { diffEditor, newSide, oldSide, sideOfButtons } from './diff-editor.mjs'
 
-const BUTTON_SIZE = 18
+const BUTTON_SIZE = 16 // the same as in style.css
 
 let blocks = []
 let isStaged = false // whether the lines on screen are staged, so the buttons unstage them
@@ -72,7 +72,8 @@ function placeOfBlock(block) {
 }
 
 function addButton(editor, { top, bottom }, ids, what) {
-  const { glyphMarginLeft, glyphMarginWidth, height } = editor.getLayoutInfo()
+  const buttonSide = editor === newSide ? sideOfButtons : editor
+  const { glyphMarginLeft, glyphMarginWidth, height } = buttonSide.getLayoutInfo()
   const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight)
   const scrollTop = editor.getScrollTop()
 
@@ -86,7 +87,7 @@ function addButton(editor, { top, bottom }, ids, what) {
   const button = document.createElement('button')
   button.className = 'stage-button'
   button.title = `${isStaged ? 'Unstage' : 'Stage'} ${what}`
-  button.style.left = `${glyphMarginLeft + (glyphMarginWidth - BUTTON_SIZE) / 2}px`
+  button.style.left = `${glyphMarginLeft + glyphMarginWidth - BUTTON_SIZE}px`
   button.style.top = `${buttonTop + (lineHeight - BUTTON_SIZE) / 2}px`
 
   const icon = document.createElement('i')
@@ -95,7 +96,7 @@ function addButton(editor, { top, bottom }, ids, what) {
 
   button.onmousedown = (event) => event.preventDefault() // otherwise the selection would be lost
   button.onclick = () => onClick(ids)
-  layers.get(editor).append(button)
+  layers.get(buttonSide).append(button)
   return button
 }
 

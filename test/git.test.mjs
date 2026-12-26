@@ -1,11 +1,11 @@
-// Runs against real temporary repositories: `node --test test/`.
+// Runs against real temporary repositories: `node --test test/*.test.mjs`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyLines, fileDiff } from '../src/diff.mjs'
-import { git, gitBytes, stageFile, stageFolder, status, statusWithCounts, unstage } from '../src/git.mjs'
+import { git, gitBytes, stageFile, stageFolder, status, statusWithCounts, unstageFile, unstageFolder } from '../src/git.mjs'
 
 async function repo(files) {
   const dir = mkdtempSync(join(tmpdir(), 'line-stage-'))
@@ -105,7 +105,7 @@ test('whole-file stage and unstage, including a new file', async () => {
   writeFileSync(join(dir, 'b.txt'), 'b\n')
   await stageFile(dir, 'b.txt')
   assert.deepEqual((await status(dir)).staged.map((f) => f.path), ['b.txt'])
-  await unstage(dir, 'b.txt')
+  await unstageFile(dir, 'b.txt')
   const s = await status(dir)
   assert.deepEqual(s.staged, [])
   assert.deepEqual(s.unstaged, [{ path: 'b.txt', status: '?' }])
@@ -204,7 +204,7 @@ test('unstages a partly staged file before the first commit and keeps it on disk
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
   const view = await fileDiff(dir, 'a.txt', 'unstaged')
   await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+two'), view.version)
-  await unstage(dir, 'a.txt')
+  await unstageFile(dir, 'a.txt')
   assert.deepEqual(await status(dir), { staged: [], unstaged: [{ path: 'a.txt', status: '?' }] })
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\ntwo\n')
   rmSync(dir, { recursive: true })
@@ -215,7 +215,7 @@ test('unstages a partly staged file when there is a commit', async () => {
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
   const view = await fileDiff(dir, 'a.txt', 'unstaged')
   await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+two'), view.version)
-  await unstage(dir, 'a.txt')
+  await unstageFile(dir, 'a.txt')
   assert.equal(await indexText(dir, 'a.txt'), 'one\n')
   rmSync(dir, { recursive: true })
 })
@@ -246,9 +246,9 @@ test('stages and unstages a folder or everything, with and without a commit', as
     await stageFolder(dir, 'src')
     assert.deepEqual(await staged(), ['src/a.txt', 'src/deep/b.txt'])
     await stageFolder(dir, '')
-    await unstage(dir, 'src')
+    await unstageFolder(dir, 'src')
     assert.deepEqual((await staged()).filter((p) => p !== 'keep.txt'), ['d.txt', 'src2/c.txt'])
-    await unstage(dir, '.')
+    await unstageFolder(dir, '')
     assert.deepEqual(await staged(), [])
     rmSync(dir, { recursive: true })
   }
@@ -495,5 +495,199 @@ test('shows the staged version of a file, not the one on the disk', async () => 
   const dir = await repo({ 'a.txt': 'one\ntwo\n' })
   writeFileSync(join(dir, 'a.txt'), 'changed on disk\n')
   assert.deepEqual((await fileDiff(dir, 'a.txt', 'staged')).lines, [' one', ' two'])
+  rmSync(dir, { recursive: true })
+})
+
+// ---- Renamed files
+
+const TEN = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`)
+const textOf = (lines) => lines.join('\n') + '\n'
+
+/** A repository where old.txt became new.txt on the disk, with `changed` lines in it. */
+async function renamedRepo(changed = TEN) {
+  const dir = await repo({ 'old.txt': textOf(TEN), 'other.txt': 'x\n' })
+  renameSync(join(dir, 'old.txt'), join(dir, 'new.txt'))
+  writeFileSync(join(dir, 'new.txt'), textOf(changed))
+  return dir
+}
+const CHANGED = ['line 1', 'LINE 2', ...TEN.slice(2), 'line 11']
+const letters = (files) => files.map((file) => [file.status, file.from, file.path].filter(Boolean).join(' '))
+
+test('a file renamed on the disk is one renamed file', async () => {
+  const dir = await renamedRepo(CHANGED)
+  writeFileSync(join(dir, 'fresh.txt'), 'nothing alike\n')
+  rmSync(join(dir, 'other.txt'))
+  const indexBefore = await git(dir, ['ls-files', '--stage'])
+  const temp = mkdtempSync(join(tmpdir(), 'line-stage-'))
+  const tempBefore = process.env.TMPDIR
+  process.env.TMPDIR = temp
+
+  const { staged, unstaged } = await statusWithCounts(dir)
+  if (tempBefore === undefined) delete process.env.TMPDIR
+  else process.env.TMPDIR = tempBefore
+  assert.deepEqual(staged, [])
+  assert.deepEqual(unstaged, [
+    { path: 'other.txt', status: 'D', added: 0, removed: 1 },
+    { path: 'fresh.txt', status: '?', added: 1, removed: 0 },
+    { path: 'new.txt', status: 'R', from: 'old.txt', added: 2, removed: 1 },
+  ])
+  assert.equal(await git(dir, ['ls-files', '--stage']), indexBefore) // looking changes nothing
+  assert.deepEqual(readdirSync(temp), []) // and leaves nothing behind
+  rmSync(temp, { recursive: true })
+  rmSync(dir, { recursive: true })
+})
+
+test('a very different file is not a renamed one', async () => {
+  const dir = await renamedRepo(['something', 'else'])
+  assert.deepEqual(letters((await status(dir)).unstaged), ['D old.txt', '? new.txt'])
+  rmSync(dir, { recursive: true })
+})
+
+test('finds renamed files with strange names, in a linked worktree and beside a nested repository', async () => {
+  const dir = await repo({ '[a] b.txt': textOf(TEN) })
+  const tree = join(dir, 'tree')
+  await git(dir, ['worktree', 'add', '-q', tree])
+  await git(tree, ['init', '-q', 'nested'])
+  renameSync(join(tree, '[a] b.txt'), join(tree, 'имя\tс.txt'))
+  assert.deepEqual((await status(tree)).unstaged, [
+    { path: 'nested/', status: '?' },
+    { path: 'имя\tс.txt', status: 'R', from: '[a] b.txt', added: 0, removed: 0 },
+  ])
+  rmSync(dir, { recursive: true })
+})
+
+test('a renamed binary file has no line counts', async () => {
+  const dir = await repo({ 'old.bin': 'a\0'.repeat(500) })
+  renameSync(join(dir, 'old.bin'), join(dir, 'new.bin'))
+  const expected = { path: 'new.bin', status: 'R', from: 'old.bin' }
+  assert.deepEqual((await statusWithCounts(dir)).unstaged, [expected])
+  await stageFile(dir, 'new.bin', 'old.bin')
+  assert.deepEqual((await statusWithCounts(dir)).staged, [expected])
+  rmSync(dir, { recursive: true })
+})
+
+test('the diff of a renamed file has only the real changes, on both sides', async () => {
+  const dir = await renamedRepo(CHANGED)
+  const expected = [' line 1', '-line 2', '+LINE 2', ...TEN.slice(2).map((line) => ' ' + line), '+line 11']
+  const unstaged = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  assert.deepEqual([unstaged.renamedFrom, unstaged.lines], ['old.txt', expected])
+
+  await stageFile(dir, 'new.txt', 'old.txt')
+  assert.deepEqual((await statusWithCounts(dir)).staged, [{ path: 'new.txt', status: 'R', from: 'old.txt', added: 2, removed: 1 }])
+  const staged = await fileDiff(dir, 'new.txt', 'staged', 'old.txt')
+  assert.deepEqual([staged.renamedFrom, staged.lines], ['old.txt', expected])
+
+  // The tab that showed the unstaged side is still open. There is nothing left to stage in it.
+  const after = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  assert.deepEqual([after.renamedFrom, after.lines], [undefined, CHANGED.map((line) => ' ' + line)])
+  rmSync(dir, { recursive: true })
+})
+
+test('a file that was only renamed is shown as it is', async () => {
+  const dir = await renamedRepo()
+  const view = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  assert.deepEqual([view.renamedFrom, view.lines], ['old.txt', TEN.map((line) => ' ' + line)])
+  await stageFile(dir, 'new.txt', 'old.txt')
+  const after = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  assert.notEqual(after.version, view.version) // the text is the same, but the tab has to notice
+  rmSync(dir, { recursive: true })
+})
+
+test('forgets the old name when it does not fit any more', async () => {
+  const dir = await renamedRepo(CHANGED)
+  const renamedFrom = async (side) => (await fileDiff(dir, 'new.txt', side, 'old.txt')).renamedFrom
+  assert.equal(await renamedFrom('unstaged'), 'old.txt')
+  assert.equal(await renamedFrom('staged'), undefined)
+
+  writeFileSync(join(dir, 'old.txt'), 'back again\n')
+  assert.equal(await renamedFrom('unstaged'), undefined)
+  rmSync(join(dir, 'old.txt'))
+  assert.equal((await fileDiff(dir, 'new.txt', 'unstaged', 'no-such.txt')).renamedFrom, undefined)
+  assert.equal((await fileDiff(dir, 'gone.txt', 'unstaged', 'old.txt')).renamedFrom, undefined)
+
+  await git(dir, ['add', '--intent-to-add', 'new.txt'])
+  assert.equal(await renamedFrom('unstaged'), 'old.txt')
+
+  await git(dir, ['add', 'new.txt']) // the new file is staged, the removal of the old one is not
+  assert.equal(await renamedFrom('staged'), undefined)
+  await git(dir, ['add', 'old.txt'])
+  assert.equal(await renamedFrom('staged'), 'old.txt')
+  assert.equal((await fileDiff(dir, 'new.txt', 'staged', 'no-such.txt')).renamedFrom, undefined)
+  rmSync(dir, { recursive: true })
+})
+
+test('staging some lines of a renamed file stages the new name with them', async () => {
+  const dir = await renamedRepo(CHANGED)
+  chmodSync(join(dir, 'new.txt'), 0o755)
+  const blob = (await git(dir, ['rev-parse', 'HEAD:old.txt'])).trim()
+  await git(dir, ['update-index', '--cacheinfo', `100755,${blob},old.txt`])
+  const view = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  await applyLines(dir, 'new.txt', 'unstaged', ids(view, '+line 11'), view.version, 'old.txt')
+
+  const { staged, unstaged } = await status(dir)
+  assert.deepEqual([letters(staged), letters(unstaged)], [['R old.txt new.txt'], ['M new.txt']])
+  assert.equal(await indexText(dir, 'new.txt'), textOf([...TEN, 'line 11']))
+  assert.match(await git(dir, ['ls-files', '--stage', 'new.txt']), /^100755 /)
+  assert.deepEqual((await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')).lines.slice(0, 3), [' line 1', '-line 2', '+LINE 2'])
+  rmSync(dir, { recursive: true })
+})
+
+test('staging all lines of a renamed file stages the whole file', async () => {
+  const dir = await renamedRepo(CHANGED)
+  const view = await fileDiff(dir, 'new.txt', 'unstaged', 'old.txt')
+  await applyLines(dir, 'new.txt', 'unstaged', ids(view, '-line 2', '+LINE 2', '+line 11'), view.version, 'old.txt')
+  const { staged, unstaged } = await status(dir)
+  assert.deepEqual([letters(staged), unstaged], [['R old.txt new.txt'], []])
+  rmSync(dir, { recursive: true })
+})
+
+test('unstaging lines of a renamed file keeps the new name', async () => {
+  const dir = await renamedRepo(CHANGED)
+  await stageFile(dir, 'new.txt', 'old.txt')
+  let view = await fileDiff(dir, 'new.txt', 'staged', 'old.txt')
+  await applyLines(dir, 'new.txt', 'staged', ids(view, '+line 11'), view.version, 'old.txt')
+  assert.equal(await indexText(dir, 'new.txt'), textOf(CHANGED.slice(0, -1)))
+
+  view = await fileDiff(dir, 'new.txt', 'staged', 'old.txt')
+  await applyLines(dir, 'new.txt', 'staged', ids(view, '-line 2', '+LINE 2'), view.version, 'old.txt')
+  assert.equal(await indexText(dir, 'new.txt'), textOf(TEN))
+  assert.deepEqual(letters((await status(dir)).staged), ['R old.txt new.txt'])
+  rmSync(dir, { recursive: true })
+})
+
+test('unstaging a renamed file brings the old name back', async () => {
+  const dir = await renamedRepo(CHANGED)
+  await stageFile(dir, 'new.txt', 'old.txt')
+  await unstageFile(dir, 'new.txt', 'old.txt')
+  const { staged, unstaged } = await status(dir)
+  assert.deepEqual([staged, letters(unstaged)], [[], ['R old.txt new.txt']])
+  assert.equal(readFileSync(join(dir, 'new.txt'), 'utf8'), textOf(CHANGED))
+  rmSync(dir, { recursive: true })
+})
+
+test('a file moved to another folder is staged and unstaged with that folder', async () => {
+  const dir = await repo({ 'old.txt': textOf(TEN), 'stay.txt': 'x\n' })
+  mkdirSync(join(dir, 'to'))
+  renameSync(join(dir, 'old.txt'), join(dir, 'to/old.txt'))
+  writeFileSync(join(dir, 'stay.txt'), 'y\n')
+
+  await stageFolder(dir, 'to')
+  let files = await status(dir)
+  assert.deepEqual([letters(files.staged), letters(files.unstaged)], [['R old.txt to/old.txt'], ['M stay.txt']])
+
+  await unstageFolder(dir, 'to')
+  files = await status(dir)
+  assert.deepEqual([files.staged, letters(files.unstaged)], [[], ['M stay.txt', 'R old.txt to/old.txt']])
+  rmSync(dir, { recursive: true })
+})
+
+test('a folder without changes stages and unstages nothing', async () => {
+  const dir = await repo({ 'a.txt': 'a\n', 'b.txt': 'b\n' })
+  writeFileSync(join(dir, 'a.txt'), 'A\n')
+  await stageFolder(dir, 'empty')
+  assert.deepEqual((await status(dir)).staged, [])
+  await stageFile(dir, 'a.txt')
+  await unstageFolder(dir, 'empty')
+  assert.deepEqual(letters((await status(dir)).staged), ['M a.txt'])
   rmSync(dir, { recursive: true })
 })

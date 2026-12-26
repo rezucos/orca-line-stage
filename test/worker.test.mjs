@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate from '../src/worker.mjs'
 import { git } from '../src/git.mjs'
+import { checkMessage } from './orca-messages.mjs'
 
 let top // folder with everything a test makes
 let orca // a stand-in for Orca, see startWorker
@@ -23,12 +24,20 @@ function startWorker() {
     context: null, // the workspace the person is in
     calls: [], // [name, input] of the calls to Orca
     posts: [], // [name, message] of the messages to the pages
-    request: async (name, input = {}) => handlers[name](input),
+    request: async (name, input = {}) => {
+      checkMessage(input)
+      const answer = await handlers[name](input)
+      checkMessage(answer)
+      return answer
+    },
   }
   activate({
     panels: {
       handle: (name, handler) => { handlers[name] = handler },
-      post: (name, message) => state.posts.push([name, message]),
+      post: (name, message) => {
+        checkMessage(message)
+        state.posts.push([name, message])
+      },
     },
     host: {
       async call(name, input) {
@@ -133,7 +142,7 @@ test('changes nothing when the person has switched to another repository', async
 
 test('opens the diff tab through a file that git does not see', async () => {
   const root = await openRepo()
-  const target = { root, path: 'a.txt', side: 'staged' }
+  const target = { root, path: 'a.txt', side: 'staged', from: null }
   for (let time = 0; time < 2; time++) assert.deepEqual(await orca.request('openDiff', target), { ok: true })
 
   const file = join(root, '.line-stage', 'Diff.linestage')
@@ -187,6 +196,34 @@ test('refuses a part of a diff it does not have', async () => {
   const root = await openRepo()
   await orca.request('diff', { root, path: 'a.txt', side: 'unstaged' })
   await assert.rejects(orca.request('diffPart', { version: 'x', part: 0 }), refused)
+})
+
+// ---- Renamed files
+
+test('passes the old name of a renamed file along', async () => {
+  const root = await openRepo()
+  const text = 'one\ntwo\nthree\nfour\n'
+  writeFileSync(join(root, 'a.txt'), text)
+  await git(root, ['add', '.'])
+  await git(root, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'first'])
+  renameSync(join(root, 'a.txt'), join(root, 'b.txt'))
+  writeFileSync(join(root, 'b.txt'), text + 'five\n')
+
+  const { unstaged } = await orca.request('status')
+  assert.deepEqual(unstaged, [{ path: 'b.txt', status: 'R', from: 'a.txt', added: 1, removed: 0 }])
+
+  const file = { root, path: 'b.txt', from: 'a.txt' }
+  await orca.request('openDiff', { ...file, side: 'unstaged' })
+  assert.equal(JSON.parse(readFileSync(join(root, '.line-stage', 'Diff.linestage'), 'utf8')).from, 'a.txt')
+  const { version, diff } = await loadDiff({ ...file, side: 'unstaged' })
+  assert.deepEqual(diff.lines, [' one', ' two', ' three', ' four', '+five'])
+
+  await orca.request('applyLines', { ...file, side: 'unstaged', lineIds: [4], version })
+  assert.deepEqual(await stagedPaths(root), ['b.txt'])
+  await orca.request('unstageFile', file)
+  assert.deepEqual(await stagedPaths(root), ['a.txt'])
+  await orca.request('stageFile', file)
+  assert.deepEqual(await stagedPaths(root), ['b.txt'])
 })
 
 // ---- Staging

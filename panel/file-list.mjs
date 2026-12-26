@@ -21,8 +21,8 @@ const ICONS = {
 
 /**
  * Draws a repository into `container`. `repo` is described in main.mjs; `actions` are
- * { openFile(file), stage(kind, path), unstage(kind, path), toggleFolded(key) }, `kind` is 'File' or
- * 'Folder'.
+ * { openFile(file), stage(kind, item), unstage(kind, item), toggleFolded(key) }, `kind` is 'File' or
+ * 'Folder' and `item` is that file or folder.
  */
 export function drawFileList(container, repo, actions) {
   const scrollTop = container.scrollTop
@@ -36,7 +36,7 @@ export function drawFileList(container, repo, actions) {
   function drawSection(title, files, side) {
     const row = addRow('section', 0)
     row.append(text('name', title), text('count', files.length))
-    if (files.length > 0) row.append(stageButton(side, 'Folder', '', 'All Files'))
+    if (files.length > 0) row.append(stageButton(side, 'Folder', { path: '' }, 'All Files'))
     row.append(icon('arrow', 'arrow'))
 
     const isOpen = makeFoldable(row, side)
@@ -55,7 +55,7 @@ export function drawFileList(container, repo, actions) {
       icon('arrow', 'arrow'),
       icon('folder'),
       text('name', folder.name),
-      stageButton(side, 'Folder', folder.path, 'Folder'),
+      stageButton(side, 'Folder', folder, 'Folder'),
       text('count', folder.fileCount),
     )
 
@@ -72,12 +72,12 @@ export function drawFileList(container, repo, actions) {
     row.classList.toggle('open-in-tab', isOpenInTab)
 
     const statusClass = STATUS_CLASSES[file.status]
-    row.append(icon('file', statusClass), text('name', file.name), stageButton(side, 'File', file.path, 'File'))
+    row.append(icon('file', statusClass), fileName(file), stageButton(side, 'File', file, 'File'))
     if (file.added) row.append(text('added', `+${file.added}`))
     if (file.removed) row.append(text('removed', `−${file.removed}`))
     row.append(text(`letter ${statusClass}`, statusLetter(file.status)))
 
-    row.onclick = () => actions.openFile({ path: file.path, side })
+    row.onclick = () => actions.openFile({ path: file.path, side, from: file.from })
   }
 
   function addRow(kind, depth) {
@@ -96,15 +96,15 @@ export function drawFileList(container, repo, actions) {
     return !isFolded
   }
 
-  function stageButton(side, kind, path, what) {
+  function stageButton(side, kind, item, what) {
     const isStaged = side === 'staged'
     const button = document.createElement('button')
     button.textContent = isStaged ? '−' : '+'
     button.title = `${isStaged ? 'Unstage' : 'Stage'} ${what}`
     button.onclick = (event) => {
       event.stopPropagation() // the row itself opens or folds
-      if (isStaged) actions.unstage(kind, path)
-      else actions.stage(kind, path)
+      if (isStaged) actions.unstage(kind, item)
+      else actions.stage(kind, item)
     }
     return button
   }
@@ -115,6 +115,17 @@ function statusLetter(status) {
   if (status === '?') return 'U'
   if (status === 'U') return '!'
   return status
+}
+
+/** The name, and for a renamed file the old one: "new.js ← old.js". The folder is there if it changed. */
+function fileName({ name, path, from }) {
+  const element = text('name', name)
+  if (from) {
+    const folderOf = (file) => file.slice(0, file.lastIndexOf('/') + 1)
+    const isSameFolder = folderOf(from) === folderOf(path)
+    element.append(text('old-name', ` ← ${isSameFolder ? from.slice(folderOf(from).length) : from}`))
+  }
+  return element
 }
 
 function text(className, content) {
