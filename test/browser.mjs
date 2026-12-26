@@ -11,7 +11,7 @@ import { checkMessage } from './orca-messages.mjs'
 
 const PLUGIN = fileURLToPath(new URL('..', import.meta.url))
 const CONTENT_TYPES = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf' }
-const CONTENT_POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+const CONTENT_POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:"
 
 const CHROME_NAMES = [
   process.env.CHROME,

@@ -5,8 +5,8 @@
 // have and write it there.
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { fail } from './errors.mjs'
 import { git, gitBytes, stageFile, unstageFile } from './git.mjs'
 
@@ -15,10 +15,16 @@ const DIFF = [
   'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=100000000',
 ]
 
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' }
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024 // both versions together have to fit into one answer, see worker.mjs
+
 /**
  * What the diff tab shows. `lines` are the lines of the diff with their sign: ' ' for a line in both
  * versions, '-' removed, '+' added. The position in `lines` is the id of a line. Without changes the
  * lines are the whole file, all of them with ' '.
+ *
+ * A PNG or JPEG file has `images`: { before, after } as data: addresses, null where there is no such
+ * version. Without changes there is only `after`.
  *
  * `from` is the old name of a renamed file. The answer has it only while the file is still a renamed one.
  */
@@ -29,11 +35,23 @@ export async function fileDiff(root, path, side, from) {
 
   const changedLines = diffLines(diff)
   if (changedLines.length > 0 || binary || conflict) {
-    return { version: versionOf(diff, renamedFrom), renamedFrom, binary, conflict, lines: changedLines.map(toReadable) }
+    const images = binary && !conflict ? await changedImages(root, path, side, renamedFrom) : null
+    const version = versionOf(diff, renamedFrom)
+    return {
+      version: images ? hash([version, images]) : version, // a diff does not tell one image from another
+      renamedFrom,
+      binary,
+      conflict,
+      images,
+      lines: changedLines.map(toReadable),
+    }
   }
 
-  const lines = await unchangedLines(root, path)
-  return { version: hash([renamedFrom, lines]), renamedFrom, binary, conflict, lines: lines.map(toReadable) }
+  const bytes = await unchangedFile(root, path)
+  const after = bytes && imageAddress(path, bytes)
+  const images = after ? { before: null, after } : null
+  const lines = linesOf(bytes)
+  return { version: hash([renamedFrom, images, lines]), renamedFrom, binary, conflict, images, lines: lines.map(toReadable) }
 }
 
 /**
@@ -111,9 +129,13 @@ async function sizeOf(root, name) {
   }
 }
 
-/** The file as lines of a diff without changes. Empty when there is no text to show. */
-async function unchangedLines(root, path) {
-  const bytes = await readFromIndex(root, path).catch(() => readFile(join(root, path))).catch(() => null)
+/** Null when the file is deleted. */
+function unchangedFile(root, path) {
+  return readFromGit(root, `:0:${path}`).catch(() => readFile(join(root, path))).catch(() => null)
+}
+
+/** A file as lines of a diff without changes. Empty when there is no text to show. */
+function linesOf(bytes) {
   if (!bytes || bytes.length === 0 || bytes.includes(0)) return [] // deleted, empty or binary
 
   const lines = bytes.toString('latin1').split('\n').map((line) => ' ' + line)
@@ -123,9 +145,42 @@ async function unchangedLines(root, path) {
   return lines
 }
 
-function readFromIndex(root, path) {
-  return gitBytes(root, ['cat-file', 'blob', `:0:${path}`])
+/** `name` is a file in a commit or the index, such as "HEAD:a.txt" or ":0:a.txt". */
+function readFromGit(root, name) {
+  return gitBytes(root, ['cat-file', 'blob', name])
 }
+
+// ---- Images
+
+/** Both versions of an image, or null when the file is not an image or is too large. */
+async function changedImages(root, path, side, renamedFrom) {
+  if (!isImage(path)) return null
+
+  const oldName = `${side === 'staged' ? 'HEAD' : ':0'}:${renamedFrom ?? path}`
+  const newName = `:0:${path}`
+  const file = join(root, path)
+  const isNewInGit = side === 'staged'
+
+  const oldSize = await sizeOf(root, oldName)
+  const newSize = isNewInGit ? await sizeOf(root, newName) : await stat(file).then(({ size }) => size, () => null)
+  if (oldSize > MAX_IMAGE_SIZE || newSize > MAX_IMAGE_SIZE) return null
+
+  // An empty file is not an image. The index has one after `git add --intent-to-add`.
+  const before = oldSize ? imageAddress(path, await readFromGit(root, oldName)) : null
+  const after = newSize ? imageAddress(path, await (isNewInGit ? readFromGit(root, newName) : readFile(file))) : null
+  return before || after ? { before, after } : null
+}
+
+function isImage(path) {
+  return extname(path).toLowerCase() in IMAGE_TYPES
+}
+
+function imageAddress(path, bytes) {
+  if (!isImage(path) || bytes.length === 0 || bytes.length > MAX_IMAGE_SIZE) return null
+  return `data:${IMAGE_TYPES[extname(path).toLowerCase()]};base64,${bytes.toString('base64')}`
+}
+
+// ---- The text of a diff
 
 const isBinary = (diff) => /^Binary files /m.test(diffHeader(diff))
 const isConflict = (diff) => diff.startsWith('diff --cc ') || diff.startsWith('* Unmerged path ')

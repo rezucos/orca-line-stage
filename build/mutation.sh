@@ -9,7 +9,7 @@ set -eu
 
 STRYKER=10.2.0
 LOGIC="src/diff.mjs src/errors.mjs src/git.mjs src/worker.mjs editor/changes.mjs panel/tree.mjs"
-DIFF_TAB="editor/diff-editor.mjs editor/main.mjs editor/select-removed-lines.mjs editor/stage-buttons.mjs"
+DIFF_TAB="editor/diff-editor.mjs editor/main.mjs editor/preview.mjs editor/select-removed-lines.mjs editor/stage-buttons.mjs"
 
 plugin=$(cd "$(dirname "$0")/.." && pwd)
 copy="${TMPDIR:-/tmp}/line-stage-mutation"

@@ -92,6 +92,7 @@ main {
   min-height: 0;
 }
 #editor,
+#preview,
 #message {
   position: absolute;
   inset: 0;
@@ -101,6 +102,48 @@ main {
   padding: 24px 16px;
   color: var(--quiet-text);
   background: var(--background);
+}
+
+/* Pictures instead of the code */
+#preview {
+  z-index: 20;
+  display: flex;
+  overflow: auto;
+  background: var(--background);
+}
+#preview section {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 16px;
+}
+#preview section + section {
+  border-left: 1px solid var(--border);
+}
+#preview h2 {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--quiet-text);
+}
+#preview figure {
+  margin: 0 0 16px;
+}
+#preview figcaption {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--quiet-text);
+}
+/* The squares show where a picture is transparent. They are grey, so black and white icons are both seen. */
+#preview img {
+  display: block;
+  max-width: 100%;
+  background: repeating-conic-gradient(#8f8f8f 0% 25%, #a6a6a6 0% 50%) 0 0 / 16px 16px;
+}
+/* Icons are often 16 pixels large, too small to see a change */
+#preview img.svg {
+  min-width: min(128px, 100%);
+  min-height: 128px;
+  object-fit: contain;
 }
 
 /* The signs + and − of changed lines stand in the middle between the line numbers and the code */

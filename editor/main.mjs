@@ -4,6 +4,7 @@ import { diffEditor, setFont, setView, showDiff } from './diff-editor.mjs'
 import { followOrcaTheme, setUpHighlighting } from './highlighting.mjs'
 import { languageOf } from './languages.mjs'
 import { onStageButton, redraw, setButtonsFor } from './stage-buttons.mjs'
+import { drawPictures, svgsIn } from './preview.mjs'
 import './select-removed-lines.mjs'
 
 const element = (id) => document.getElementById(id)
@@ -14,6 +15,9 @@ let shownVersion = null // the version of its diff
 let isInline = false
 let hasChanges = true
 let isBusy = false
+let pictures = null // what can be seen instead of the code: { before, after }, lists of addresses
+let hasCode = true // an image file has only pictures
+let isPreview = false // whether the person wants pictures where there is code too
 
 function request(name, input) {
   return orca.plugin.request(name, { ...target, ...input }, { timeoutMs: 60_000 })
@@ -89,6 +93,16 @@ async function fetchDiff(knownVersion) {
 async function show(diff, isReload) {
   element('old-name').textContent = diff.renamedFrom ? `← ${diff.renamedFrom}` : ''
 
+  if (diff.images) {
+    const { before, after } = diff.images
+    setButtonsFor([], target.side)
+    setHasChanges(diff.binary)
+    setPictures({ before: before ? [before] : [], after: after ? [after] : [] }, false)
+    if (diff.renamedFrom) element('whole-file').hidden = false
+    showMessage(null)
+    return
+  }
+
   const verb = target.side === 'staged' ? 'unstage' : 'stage'
   const reason =
     (diff.binary && `Binary file: ${verb} it as a whole.`) ||
@@ -97,14 +111,19 @@ async function show(diff, isReload) {
   if (reason) {
     setButtonsFor([], target.side)
     setHasChanges(true) // a binary file still has its button
+    setPictures(null)
     showMessage(reason)
     return
   }
 
   const wasShown = element('message').hidden
   const changes = readDiff(diff.lines)
+  const isXml = languageOf(target.path) === 'xml'
   showMessage(null)
   setHasChanges(changes.blocks.length > 0)
+  const before = isXml && hasChanges ? svgsIn(changes.oldText) : []
+  const after = isXml ? svgsIn(changes.newText) : []
+  setPictures(before.length + after.length > 0 ? { before, after } : null)
   if (diff.renamedFrom) element('whole-file').hidden = false // the new name can be staged
   await showDiff(changes, languageOf(target.path), { keepScroll: isReload && wasShown })
   setButtonsFor(changes.blocks, target.side)
@@ -169,6 +188,25 @@ function setHasChanges(value) {
   updateView()
 }
 
+function setPictures(newPictures, isCodeToo = true) {
+  pictures = newPictures
+  hasCode = isCodeToo
+  if (pictures) drawPictures(element('preview'), pictures, hasChanges)
+  updatePreview()
+}
+
+/** Shows the pictures or the code, with the header buttons that belong to it. */
+function updatePreview() {
+  const isShown = pictures !== null && (isPreview || !hasCode)
+  element('preview').hidden = !isShown
+  for (const id of ['previous', 'next', 'switch-view']) element(id).hidden = !hasChanges || isShown
+
+  const button = element('switch-preview')
+  button.hidden = pictures === null || !hasCode
+  button.title = isPreview ? 'Show Code' : 'Show Preview'
+  setIcon(button, isPreview ? 'code' : 'open-preview')
+}
+
 function updateView() {
   if (!hasChanges) setView('plain')
   else setView(isInline ? 'inline' : 'side-by-side')
@@ -185,6 +223,10 @@ function switchView(toInline) {
 element('previous').onclick = () => diffEditor.goToDiff('previous')
 element('next').onclick = () => diffEditor.goToDiff('next')
 element('whole-file').onclick = () => change(target.side === 'staged' ? 'unstageFile' : 'stageFile')
+element('switch-preview').onclick = () => {
+  isPreview = !isPreview
+  updatePreview()
+}
 element('switch-view').onclick = () => {
   switchView(!isInline)
   orca.storage.set('inline', isInline).catch(showError)

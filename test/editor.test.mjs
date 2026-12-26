@@ -594,6 +594,138 @@ test('a renamed file shows its old name and can be staged without other changes'
   await waitFor(async () => (await look()).headerButtons.length === 0, 'the button to go')
 })
 
+// ---- Pictures
+
+/** What the preview shows: its sides as { title, pictures }, or null when it is hidden. */
+const preview = () =>
+  browser.run(async () => {
+    const container = document.getElementById('preview')
+    if (container.hidden) return null
+    const read = async (figure) => {
+      const image = figure.querySelector('img')
+      await image?.decode().catch(() => {})
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return { width: image?.naturalWidth, caption: figure.querySelector('figcaption').textContent }
+    }
+    return Promise.all([...container.children].map(async (side) => ({
+      title: side.querySelector('h2').textContent,
+      pictures: await Promise.all([...side.querySelectorAll('figure')].map(read)),
+    })))
+  })
+
+/** A real image file, made by Chrome. */
+async function makeImage(type, width, height, colour = 'red') {
+  const address = await browser.run((_editor, ...args) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = args[1]
+    canvas.height = args[2]
+    const context = canvas.getContext('2d')
+    context.fillStyle = args[3]
+    context.fillRect(0, 0, args[1] / 2, args[2])
+    return canvas.toDataURL(args[0])
+  }, type, width, height, colour)
+  return Buffer.from(address.split(',')[1], 'base64')
+}
+
+const svg = (width, inside = '') => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="10">${inside}<rect width="5" height="5"/></svg>`
+
+test('shows a PNG before and after the change, then alone when it is staged', options, async () => {
+  await openDiff('any.js', 'a\n', 'b\n') // pictures are made in a page
+  const [small, large] = [await makeImage('image/png', 40, 20), await makeImage('image/png', 60, 30)]
+  await openDiff('logo.png', small, large)
+  assert.deepEqual(await preview(), [
+    { title: 'Before', pictures: [{ width: 40, caption: '40 × 20' }] },
+    { title: 'After', pictures: [{ width: 60, caption: '60 × 30' }] },
+  ])
+  const { headerButtons, message, buttons } = await look()
+  assert.deepEqual([headerButtons, message, buttons], [['whole-file'], null, []])
+
+  await pressHeaderButton('whole-file')
+  await waitFor(async () => (await preview()).length === 1, 'staging')
+  assert.deepEqual(await preview(), [{ title: '', pictures: [{ width: 60, caption: '60 × 30' }] }])
+  assert.deepEqual((await look()).headerButtons, [])
+})
+
+test('shows a new JPEG and a deleted one, and says when a file is broken', options, async () => {
+  await openDiff('any.js', 'a\n', 'b\n')
+  const jpeg = await makeImage('image/jpeg', 40, 20)
+  writeFileSync(join(repo, 'photo.jpeg'), jpeg)
+  await openTab({ target: { root: repo, path: 'photo.jpeg', side: 'unstaged' } })
+  assert.deepEqual(await preview(), [{ title: 'Added', pictures: [{ width: 40, caption: '40 × 20' }] }])
+
+  await git(repo, ['add', 'photo.jpeg'])
+  rmSync(join(repo, 'photo.jpeg'))
+  await openTab({ target: { root: repo, path: 'photo.jpeg', side: 'unstaged' } })
+  assert.deepEqual((await preview()).map((side) => side.title), ['Deleted'])
+
+  await openDiff('broken.png', jpeg, 'not an image\0')
+  assert.deepEqual((await preview())[1].pictures, [{ caption: 'Cannot show this image.' }])
+})
+
+test('a renamed image can be staged without other changes', options, async () => {
+  await openDiff('any.js', 'a\n', 'b\n')
+  const png = await makeImage('image/png', 40, 20, 'blue')
+  writeFileSync(join(repo, 'before.png'), png)
+  await git(repo, ['add', 'before.png'])
+  rmSync(join(repo, 'before.png'))
+  writeFileSync(join(repo, 'renamed.png'), png)
+  await openTab({ target: { root: repo, path: 'renamed.png', side: 'unstaged', from: 'before.png' } })
+  assert.equal((await preview()).length, 1)
+  assert.deepEqual((await look()).headerButtons, ['whole-file'])
+})
+
+test('an SVG file opens as code and has a preview', options, async () => {
+  await openDiff('icon.svg', svg(30) + '\n', svg(50) + '\n')
+  assert.equal(await preview(), null)
+  const codeButtons = ['switch-preview', 'previous', 'next', 'switch-view', 'whole-file']
+  const button = () => browser.run(() => [document.getElementById('switch-preview').title, document.querySelector('#switch-preview i').className])
+  assert.deepEqual((await look()).headerButtons, codeButtons)
+  assert.deepEqual(await button(), ['Show Preview', 'codicon codicon-open-preview'])
+
+  await pressHeaderButton('switch-preview')
+  assert.deepEqual(await preview(), [
+    { title: 'Before', pictures: [{ width: 30, caption: '' }] },
+    { title: 'After', pictures: [{ width: 50, caption: '' }] },
+  ])
+  assert.deepEqual((await look()).headerButtons, ['switch-preview', 'whole-file'])
+  assert.deepEqual(await button(), ['Show Code', 'codicon codicon-code'])
+
+  writeFileSync(join(repo, 'icon.svg'), svg(70) + '\n')
+  await waitFor(async () => (await preview())[1].pictures[0].width === 70, 'the new picture')
+
+  await pressHeaderButton('switch-preview')
+  assert.equal(await preview(), null)
+  assert.deepEqual((await look()).headerButtons, codeButtons)
+})
+
+test('finds all SVG images inside an XML file', options, async () => {
+  const icons = (list) => `<?xml version="1.0" encoding="utf-8"?>\n<icons>\n${list.map((icon) => `<icon>${icon}</icon>\n`).join('')}</icons>\n`
+  const withoutNamespace = svg(20).replace(/ xmlns="[^"]*"/, '')
+  await openDiff('icons.xml', icons([svg(10)]), icons([svg(10), withoutNamespace, `<![CDATA[ ${svg(30)} ]]>`, 'text', '&lt;svg broken']))
+  await pressHeaderButton('switch-preview')
+  const widths = (await preview()).map((side) => side.pictures.map((picture) => picture.width))
+  assert.deepEqual(widths, [[10], [10, 20, 30]])
+})
+
+test('an SVG cannot run scripts', options, async () => {
+  const script = '<script>window.top.wasRun = true</script><image href="x" onerror="window.top.wasRun = true"/>'
+  await openDiff('script.svg', svg(10), svg(20, script))
+  await pressHeaderButton('switch-preview')
+  assert.equal((await preview())[1].pictures[0].width, 20)
+  await settle()
+  assert.equal(await browser.run(() => window.wasRun === undefined), true)
+})
+
+test('there is no preview without SVG images, in broken XML and in other files', options, async () => {
+  for (const [path, text] of [['plain.xml', '<a><b/></a>\n'], ['broken.xml', '<a><svg></a>\n'], ['page.js', svg(10) + '\n']]) {
+    await openDiff(path, '\n', text)
+    assert.equal((await look()).headerButtons.includes('switch-preview'), false, path)
+  }
+  await openDiff('half.svg', '<svg', svg(10))
+  await pressHeaderButton('switch-preview')
+  assert.deepEqual((await preview()).map((side) => side.title), ['Added'])
+})
+
 test('no page of these tests had an error', options, () => {
   assert.deepEqual(browser.errors, [])
 })

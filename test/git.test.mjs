@@ -691,3 +691,88 @@ test('a folder without changes stages and unstages nothing', async () => {
   assert.deepEqual(letters((await status(dir)).staged), ['M a.txt'])
   rmSync(dir, { recursive: true })
 })
+
+// ---- Images
+
+const PNG = Buffer.from('\x89PNG\r\n\x1a\n\0first', 'latin1')
+const OTHER_PNG = Buffer.from('\x89PNG\r\n\x1a\n\0second', 'latin1')
+const pngAddress = (bytes) => `data:image/png;base64,${bytes.toString('base64')}`
+
+test('an image comes in both versions, on both sides', async () => {
+  const dir = await repo({ 'a.png': PNG })
+  const view = (path, side, from) => fileDiff(dir, path, side, from)
+  assert.deepEqual((await view('a.png', 'unstaged')).images, { before: null, after: pngAddress(PNG) })
+
+  writeFileSync(join(dir, 'a.png'), OTHER_PNG)
+  const changed = await view('a.png', 'unstaged')
+  assert.deepEqual([changed.binary, changed.images], [true, { before: pngAddress(PNG), after: pngAddress(OTHER_PNG) }])
+  writeFileSync(join(dir, 'a.png'), Buffer.concat([OTHER_PNG, PNG]))
+  assert.notEqual((await view('a.png', 'unstaged')).version, changed.version) // the diff itself is the same
+
+  writeFileSync(join(dir, 'a.png'), OTHER_PNG)
+  await stageFile(dir, 'a.png')
+  writeFileSync(join(dir, 'a.png'), PNG)
+  assert.deepEqual((await view('a.png', 'staged')).images, changed.images)
+  assert.deepEqual((await view('a.png', 'unstaged')).images, { before: pngAddress(OTHER_PNG), after: pngAddress(PNG) })
+  rmSync(dir, { recursive: true })
+})
+
+test('a new, a deleted and a renamed image', async () => {
+  const dir = await repo({ 'gone.png': PNG, 'old.png': Buffer.concat([PNG, Buffer.alloc(500)]) })
+  writeFileSync(join(dir, 'new.JPG'), PNG)
+  rmSync(join(dir, 'gone.png'))
+  const images = async (path, side = 'unstaged', from) => (await fileDiff(dir, path, side, from)).images
+  const jpeg = { before: null, after: pngAddress(PNG).replace('png', 'jpeg') }
+  assert.deepEqual(await images('new.JPG'), jpeg)
+  await git(dir, ['add', '--intent-to-add', 'new.JPG'])
+  assert.deepEqual(await images('new.JPG'), jpeg)
+  assert.deepEqual(await images('gone.png'), { before: pngAddress(PNG), after: null })
+  await stageFile(dir, 'gone.png')
+  assert.deepEqual(await images('gone.png', 'staged'), { before: pngAddress(PNG), after: null })
+
+  const old = readFileSync(join(dir, 'old.png'))
+  const renamed = Buffer.concat([old, PNG])
+  rmSync(join(dir, 'old.png'))
+  writeFileSync(join(dir, 'moved.png'), renamed)
+  const expected = { before: pngAddress(old), after: pngAddress(renamed) }
+  assert.deepEqual(await images('moved.png', 'unstaged', 'old.png'), expected)
+  await stageFile(dir, 'moved.png', 'old.png')
+  assert.deepEqual(await images('moved.png', 'staged', 'old.png'), expected)
+  rmSync(dir, { recursive: true })
+})
+
+test('only images that are not too large are shown', async () => {
+  const limit = 5 * 1024 * 1024
+  const dir = await repo({ 'a.bin': PNG, 'a.png': PNG, 'empty.png': '', 'text.txt': 'a\n' })
+  const images = async (path, side = 'unstaged') => (await fileDiff(dir, path, side)).images
+  writeFileSync(join(dir, 'a.bin'), OTHER_PNG)
+  for (const path of ['a.bin', 'empty.png', 'text.txt']) assert.equal(await images(path), null, path)
+
+  writeFileSync(join(dir, 'a.png'), Buffer.alloc(limit))
+  assert.equal((await images('a.png')).before, pngAddress(PNG))
+  writeFileSync(join(dir, 'a.png'), Buffer.alloc(limit + 1))
+  assert.equal(await images('a.png'), null)
+  await stageFile(dir, 'a.png')
+  assert.equal(await images('a.png', 'staged'), null) // too large in the index
+  assert.equal(await images('a.png'), null) // and without changes
+  writeFileSync(join(dir, 'a.png'), PNG)
+  assert.equal(await images('a.png'), null) // the old version is too large
+  rmSync(dir, { recursive: true })
+})
+
+test('an image with a conflict is not shown as a new one', async () => {
+  const dir = await repo({ 'a.png': PNG })
+  const commit = async (bytes) => {
+    writeFileSync(join(dir, 'a.png'), bytes)
+    await git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'change'])
+  }
+  await git(dir, ['checkout', '-qb', 'other'])
+  await commit(OTHER_PNG)
+  await git(dir, ['checkout', '-q', '-'])
+  await commit(Buffer.concat([PNG, PNG]))
+  await assert.rejects(git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'merge', '-q', 'other']))
+
+  const { conflict, images } = await fileDiff(dir, 'a.png', 'unstaged')
+  assert.deepEqual([conflict, images], [true, null])
+  rmSync(dir, { recursive: true })
+})
