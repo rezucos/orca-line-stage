@@ -88,7 +88,7 @@ function look() {
       code: boxes(newSide, '.view-lines:not(.line-delete) .view-line > span'),
       headerButtons: [...document.querySelectorAll('header button')].filter((button) => !button.hidden).map((button) => button.id),
       message: document.getElementById('message').hidden ? null : document.getElementById('message').textContent,
-      error: document.getElementById('error').textContent,
+      error: document.getElementById('error').hidden ? '' : document.getElementById('error').textContent,
       newSideLeft: newSide.getContainerDomNode().getBoundingClientRect().left,
     }
   })
@@ -255,6 +255,23 @@ test('staging far down keeps both sides where they were', options, async () => {
   assert.deepEqual(await scroll(), [3000, 3000])
 })
 
+for (const inline of [false, true]) {
+  test(`staging lines of a new file does not move it, ${inline ? 'inline' : 'side by side'}`, options, async () => {
+    writeFileSync(join(repo, `new-${inline}.js`), textOf(lines(1500)))
+    await openTab({ target: { root: repo, path: `new-${inline}.js`, side: 'unstaged', from: null }, isInlineSaved: inline })
+    const scroll = () => browser.run(({ oldSide, newSide }) => [newSide.getScrollTop(), oldSide.getScrollTop()])
+    await browser.run(({ newSide }) => newSide.setScrollTop(20_000))
+    await select(960, 960, 5)
+    const before = await scroll()
+    assert.equal(before[0], 20_000)
+    await browser.click(...middle((await look()).buttons.find((button) => button.isForSelection)))
+    await waitFor(async () => (await indexText(`new-${inline}.js`).catch(() => '')) !== '', 'staging')
+    await settle()
+    await settle()
+    assert.deepEqual(await scroll(), before)
+  })
+}
+
 test('marks the selected text everywhere and searches for it', options, async () => {
   await openDiff('a.js', 'x\n', 'call(1)\ncall(2)\ncall(3)\n')
   await browser.run(({ newSide }) => {
@@ -372,6 +389,8 @@ test('shows an error until the next change works', options, async () => {
   writeFileSync(lock, '') // another git command is running
   await pressHeaderButton('whole-file')
   await waitFor(async () => (await look()).error.includes('index.lock'), 'the error')
+  await new Promise((resolve) => setTimeout(resolve, 3000)) // longer than the tab waits between its looks
+  assert.match((await look()).error, /index\.lock/)
 
   rmSync(lock)
   await pressHeaderButton('whole-file')
@@ -558,6 +577,36 @@ test('inline: dragging from a removed line works in both directions and ends wit
 
   await browser.drag(from, { x: red.x + 1, y: from.y - LINE }) // up to the line "a"
   assert.deepEqual(await selection(), [1, 1, 2, 2])
+
+  // Outside of the editor there is nothing to select.
+  await browser.drag(from, { x: from.x, y: 2 })
+  assert.deepEqual(await selection(), [1, 2, 1, 2])
+
+  // A click puts the cursor beside the removed line, and the keyboard works there.
+  await browser.run(({ newSide }) => { newSide.setPosition({ lineNumber: 4, column: 1 }); document.activeElement.blur() })
+  await browser.click(from.x, from.y)
+  assert.deepEqual(await selection(), [1, 2, 1, 2])
+  assert.equal(await browser.run(({ newSide }) => newSide.hasTextFocus()), true)
+})
+
+test('inline: only the left button on a removed line, or beside it, starts this selection', options, async () => {
+  await openDiff('a.js', 'abc\nb\nc\nd\n', 'abc\nB\nc\nd\n', { inline: true })
+  const [red] = await redLines()
+  const onRed = { x: red.x + 30, y: red.y + LINE / 2 }
+  const toC = { x: onRed.x, y: onRed.y + 2 * LINE }
+
+  await browser.run(({ newSide }) => newSide.setPosition({ lineNumber: 4, column: 1 }))
+  await browser.drag(onRed, toC, 'right')
+  const [startLine, startColumn, endLine, endColumn] = await selection()
+  assert.deepEqual([startLine, startColumn], [endLine, endColumn], 'the right button selects nothing')
+  await browser.press('Escape', 'Escape', 27, 0) // closes the menu of the right button
+
+  await browser.drag({ x: red.x - 40, y: onRed.y }, toC) // from the numbers
+  assert.deepEqual(await selection(), [1, 4, 3, 2])
+
+  // Text that is not removed is selected as usual, from the letter under the mouse.
+  await browser.drag({ x: red.x + 1, y: toC.y }, { x: toC.x, y: toC.y + LINE })
+  assert.deepEqual(await selection(), [3, 1, 4, 2])
 })
 
 test('inline: dragging from a line removed at the top of the file', options, async () => {
@@ -699,7 +748,7 @@ test('an SVG file opens as code and has a preview', options, async () => {
 })
 
 test('finds all SVG images inside an XML file', options, async () => {
-  const icons = (list) => `<?xml version="1.0" encoding="utf-8"?>\n<icons>\n${list.map((icon) => `<icon>${icon}</icon>\n`).join('')}</icons>\n`
+  const icons = (list) => `\n<?xml version="1.0" encoding="utf-8"?>\n<icons>\n${list.map((icon) => `<icon>${icon}</icon>\n`).join('')}</icons>\n`
   const withoutNamespace = svg(20).replace(/ xmlns="[^"]*"/, '')
   await openDiff('icons.xml', icons([svg(10)]), icons([svg(10), withoutNamespace, `<![CDATA[ ${svg(30)} ]]>`, 'text', '&lt;svg broken']))
   await pressHeaderButton('switch-preview')
@@ -724,6 +773,325 @@ test('there is no preview without SVG images, in broken XML and in other files',
   await openDiff('half.svg', '<svg', svg(10))
   await pressHeaderButton('switch-preview')
   assert.deepEqual((await preview()).map((side) => side.title), ['Added'])
+})
+
+// ---- One tab, many files
+
+/** Shows another file in the same tab, the way a click in the panel does. */
+async function switchTo(path, { side = 'unstaged', from = null } = {}) {
+  await sendTarget(path, { side, from })
+  await waitFor(() => browser.run(() => document.getElementById('message').textContent !== 'Loading…'), 'the diff')
+  await settle()
+}
+
+const sendTarget = (path, { side = 'unstaged', from = null } = {}) =>
+  browser.run((_editor, target) => window.orcaMessages.target(target), { root: repo, path, side, from })
+
+/** Writes a file that is staged with one text and has another on the disk. */
+async function writeChanged(path, staged, onDisk) {
+  writeFileSync(join(repo, path), staged)
+  await git(repo, ['add', path])
+  writeFileSync(join(repo, path), onDisk)
+}
+
+/** From now on the requests with this name wait for `release`, and are counted. */
+const holdRequests = (heldName) =>
+  browser.run((_editor, name) => {
+    window.requestCount = 0
+    const isReleased = new Promise((resolve) => { window.releaseRequests = resolve })
+    const request = window.orca.plugin.request
+    window.orca.plugin.request = async (...args) => {
+      if (args[0] === name) {
+        window.requestCount++
+        await isReleased
+      }
+      return request(...args)
+    }
+  }, heldName)
+const release = () => browser.run(() => window.releaseRequests())
+const requestCount = () => browser.run(() => window.requestCount)
+
+test('code, pictures and messages replace each other in one tab', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  const png = await makeImage('image/png', 40, 20)
+  await writeChanged('tab.svg', svg(10) + '\n', svg(20) + '\n')
+  await writeChanged('tab.png', png, Buffer.concat([png, png]))
+  await writeChanged('tab.bin', 'a\0b', 'a\0c')
+  const state = async () => {
+    const { buttons, message } = await look()
+    return { buttons: buttons.length, message, hasPictures: (await preview()) !== null }
+  }
+
+  await switchTo('tab.svg')
+  await pressHeaderButton('switch-preview')
+  assert.deepEqual((await state()).hasPictures, true)
+  await switchTo('a.js') // the preview was wanted, but there is none for this file
+  assert.deepEqual(await state(), { buttons: 1, message: null, hasPictures: false })
+  await switchTo('tab.png')
+  assert.deepEqual(await state(), { buttons: 0, message: null, hasPictures: true })
+  await switchTo('tab.bin')
+  assert.deepEqual(await state(), { buttons: 0, message: 'Binary file: stage it as a whole.', hasPictures: false })
+  await switchTo('a.js')
+  assert.deepEqual(await state(), { buttons: 1, message: null, hasPictures: false })
+})
+
+test('files with the same changes are not mixed up, nor are the sides of a file', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  await writeChanged('twin.js', 'one\n', 'two\n')
+  await switchTo('twin.js')
+  assert.deepEqual([(await header()).name, (await look()).buttons.length], ['twin.js (Working Tree)', 1])
+
+  await switchTo('twin.js', { side: 'staged' })
+  assert.equal((await header()).name, 'twin.js (Index)')
+  const { buttons } = await look()
+  assert.deepEqual(buttons.map((button) => button.text), ['Unstage This Change'])
+  assert.equal(await browser.run(() => document.querySelector('.stage-button i').className), 'codicon codicon-remove')
+})
+
+test('a file that turns out to be renamed is compared with the old one', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  const text = textOf(lines(10))
+  await writeChanged('tab-old.js', text, text)
+  rmSync(join(repo, 'tab-old.js'))
+  writeFileSync(join(repo, 'tab-new.js'), text + 'more\n')
+  await switchTo('tab-new.js')
+  assert.equal((await look()).signs.length, 11)
+  await switchTo('tab-new.js', { from: 'tab-old.js' })
+  assert.equal((await look()).signs.length, 1)
+  await switchTo('a.js')
+  assert.equal(await browser.run(() => document.getElementById('old-name').textContent), '')
+})
+
+test('another file opens at its first change, the same one stays where it is', options, async () => {
+  const changed = lines(400)
+  changed[299] = 'changed'
+  await openDiff('a.js', textOf(lines(400)), textOf(changed))
+  await writeChanged('long-b.js', textOf(['b', ...lines(400)]), textOf(['b', ...changed]))
+  const scrollTop = () => browser.run(({ newSide }) => newSide.getScrollTop())
+
+  await browser.run(({ newSide }) => newSide.setScrollTop(0))
+  await switchTo('long-b.js')
+  assert.ok((await scrollTop()) > 200 * LINE)
+  await browser.run(({ newSide }) => newSide.setScrollTop(1000))
+  await switchTo('long-b.js')
+  assert.equal(await scrollTop(), 1000)
+})
+
+test('while files load, the last picked one wins', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  await writeChanged('first.js', 'x\n', 'first\n')
+  await writeChanged('second.js', 'x\n', 'second\n')
+  await holdRequests('diff')
+  await sendTarget('first.js')
+  assert.equal((await look()).message, 'Loading…')
+  await sendTarget('second.js')
+  assert.equal((await header()).name, 'second.js (Working Tree)')
+  assert.equal(await requestCount(), 1, 'one request at a time')
+  await release()
+  await waitFor(async () => (await look()).code[0]?.text === 'second', 'the second file', 1500)
+  assert.equal((await look()).message, null)
+})
+
+test('a button pressed twice works once', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  await holdRequests('stageFile')
+  await pressHeaderButton('whole-file')
+  await pressHeaderButton('whole-file')
+  assert.equal(await requestCount(), 1)
+  assert.equal(await browser.run(() => document.body.classList.contains('busy')), true)
+  await release()
+  await waitFor(() => browser.run(() => !document.body.classList.contains('busy')), 'staging')
+  assert.equal(await indexText('a.js'), 'two\n')
+})
+
+test('a selection survives the looks for changes', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  await select(1, 1, 3)
+  await holdRequests('nothing')
+  await new Promise((resolve) => setTimeout(resolve, 3000)) // longer than the tab waits between its looks
+  assert.deepEqual(await selection(), [1, 1, 1, 3])
+})
+
+test('shows an error of loading until loading works', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  const failOnce = (code) =>
+    browser.run((_editor, errorCode) => {
+      const request = window.orca.plugin.request
+      window.orca.plugin.request = async (...args) => {
+        if (args[0] !== 'diff') return request(...args)
+        window.orca.plugin.request = request
+        throw Object.assign(new Error('Something went wrong'), { code: errorCode })
+      }
+      window.orcaMessages.changed({ root: 'elsewhere' }) // not about this tab
+    }, code)
+  await failOnce('other')
+  await waitFor(async () => (await look()).error === 'Something went wrong', 'the error')
+  await waitFor(async () => (await look()).error === '', 'the error to go')
+
+  // The change worked, but the new diff did not come.
+  await browser.run(() => {
+    const request = window.orca.plugin.request
+    window.orca.plugin.request = async (...args) => {
+      if (args[0] === 'diff') throw new Error('Something went wrong')
+      return request(...args)
+    }
+    window.repair = () => { window.orca.plugin.request = request }
+  })
+  await pressHeaderButton('whole-file')
+  await waitFor(() => browser.run(() => !document.body.classList.contains('busy')), 'staging')
+  assert.equal(await indexText('a.js'), 'two\n')
+  assert.equal((await look()).error, 'Something went wrong')
+  await browser.run(() => window.repair())
+  await waitFor(async () => (await look()).error === '', 'the error to go')
+
+  // The file changed between two parts of its diff: the tab starts over at once and says nothing.
+  await writeChanged('again.js', 'x\n', 'again\n')
+  await failOnce('stale_diff')
+  await sendTarget('again.js')
+  await waitFor(async () => (await look()).code[0]?.text === 'again', 'the second try', 1500)
+  assert.equal((await look()).error, '')
+})
+
+test('works without the font and the saved view of Orca', options, async () => {
+  await writeChanged('a.js', 'one\n', 'two\n')
+  await openTab({ target: { root: repo, path: 'a.js', side: 'unstaged', from: null }, isSilent: true })
+  const { buttons, headerButtons, error } = await look()
+  assert.deepEqual([buttons.length, headerButtons.length, error], [1, 4, ''])
+  assert.equal((await header()).switchView[0], 'Switch to Inline View')
+})
+
+test('a tab without a file waits for one', options, async () => {
+  await openTab({ target: null })
+  await browser.run((_editor, root) => {
+    window.orcaMessages.changed({ root })
+    window.orcaMessages.target({ root, path: 'a.js', side: 'unstaged', from: null })
+  }, repo)
+  await settle()
+  const { message, error, headerButtons } = await look()
+  assert.deepEqual([message, error, headerButtons], ['Pick a file in the Line Stage panel.', '', []])
+})
+
+// ---- Size and place
+
+test('a narrow window keeps the view side by side, and the diff fits into it', options, async () => {
+  await openDiff('a.js', 'one\n', 'two\n')
+  try {
+    await browser.resize(500, 400)
+    await settle()
+    const { width, oldNumbers } = await browser.run(({ diffEditor, oldSide }) => ({
+      width: diffEditor.getContainerDomNode().firstElementChild.getBoundingClientRect().width,
+      oldNumbers: oldSide.getContainerDomNode().querySelectorAll('.line-numbers').length,
+    }))
+    const { newSideLeft } = await look()
+    assert.ok(width <= 500)
+    assert.ok(oldNumbers > 0 && newSideLeft > 150 && newSideLeft < 350, 'two sides')
+  } finally {
+    await browser.resetSize()
+  }
+})
+
+test('there is no empty space for buttons where they are not', options, async () => {
+  const widths = () => browser.run(({ oldSide, newSide }) => [oldSide, newSide].map((side) => side.getLayoutInfo().glyphMarginWidth > 0))
+  await openDiff('a.js', 'one\n', 'two\n')
+  assert.deepEqual(await widths(), [true, true])
+  await openDiff('a.js', 'one\n', 'two\n', { inline: true })
+  assert.deepEqual(await widths(), [true, false])
+  await openDiff('a.js', 'one\n', 'one\n')
+  assert.deepEqual(await widths(), [false, false])
+})
+
+test('a long text ends at the bottom of the window', options, async () => {
+  await openDiff('a.js', textOf(lines(100)), textOf(lines(101)))
+  const gap = await browser.run(({ newSide }) => newSide.getScrollHeight() - newSide.getTopForLineNumber(newSide.getModel().getLineCount()))
+  assert.ok(gap < 3 * LINE)
+})
+
+test('inline: numbers fit when only the old file is long', options, async () => {
+  await openDiff('long.js', textOf(lines(12_000)), 'const value1 = 1\n', { inline: true })
+  const { buttons } = await look()
+  const minimum = await browser.run(({ oldSide }) => oldSide.getLayoutInfo().lineNumbersWidth)
+  await openDiff('a.js', 'one\n', 'two\n', { inline: true })
+  assert.equal(buttons.length, 1)
+  assert.ok(minimum > (await browser.run(({ oldSide }) => oldSide.getLayoutInfo().lineNumbersWidth)))
+})
+
+test('a button stands at the end of its place and leaves the screen with its change', options, async () => {
+  await openDiff('a.js', textOf(['first', ...lines(100)]), textOf(['first', ...lines(50).map((line) => line + ' // new'), ...lines(100)]))
+  const place = () =>
+    browser.run(({ newSide }) => {
+      const { left, top } = newSide.getContainerDomNode().getBoundingClientRect()
+      const { glyphMarginLeft, glyphMarginWidth } = newSide.getLayoutInfo()
+      const button = document.querySelector('.stage-button').getBoundingClientRect()
+      return { gap: left + glyphMarginLeft + glyphMarginWidth - button.right, top: button.top - top }
+    })
+  await browser.run(({ newSide }, top) => newSide.setScrollTop(top), 51 * LINE - 10) // 10 pixels of the last line
+  await settle()
+  const { gap, top } = await place()
+  assert.ok(Math.abs(gap) < 1)
+  assert.ok(Math.abs(top - (10 - LINE + (LINE - 16) / 2)) <= 1)
+})
+
+test('lines selected in several changes have one button, and none off the screen', options, async () => {
+  const changed = lines(200)
+  changed[1] = 'changed'
+  changed[3] = 'changed'
+  await openDiff('a.js', textOf(lines(200)), textOf(changed))
+  await select(1, 5, 2)
+  assert.deepEqual((await look()).buttons.map((button) => button.text), ['Stage Selected Lines'])
+  await browser.run(({ newSide }) => newSide.setScrollTop(100 * 21))
+  await settle()
+  assert.deepEqual((await look()).buttons, [])
+})
+
+test('moving the cursor on one side keeps the selection of the other', options, async () => {
+  await openDiff('a.js', 'a\nb\nc\nd\n', 'a\nd\n')
+  await select(2, 2, 2, 'oldSide')
+  await browser.run(({ newSide }) => newSide.setPosition({ lineNumber: 2, column: 1 }))
+  await settle()
+  assert.deepEqual((await look()).buttons.map((button) => button.text), ['Stage Selected Lines'])
+})
+
+test('marks changed spaces too', options, async () => {
+  await openDiff('a.js', 'if (a) b()\n', '    if (a) b()\n')
+  assert.equal(await browser.run(({ newSide }) => newSide.getContainerDomNode().querySelectorAll('.char-insert').length), 1)
+})
+
+test('a staged SVG has one picture, of a size that can be seen', options, async () => {
+  await openDiff('icon.svg', '\n' + svg(10) + '\n', '\n' + svg(10) + '\n')
+  await pressHeaderButton('switch-preview')
+  assert.deepEqual((await preview()).map((side) => side.title), [''])
+  const { width, text } = await browser.run(() => {
+    const container = document.getElementById('preview')
+    return { width: container.querySelector('img').getBoundingClientRect().width, text: container.textContent }
+  })
+  assert.deepEqual([width, text], [128, ''])
+})
+
+test('committed changes have a diff without buttons to stage', options, async () => {
+  const commit = async (files) => {
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text)
+    await git(repo, ['add', ...Object.keys(files)])
+    await git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'change'])
+  }
+  await commit({ 'done.js': 'one\n', 'done.bin': 'a\0', 'done-old.js': textOf(lines(10)) })
+  await git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+  rmSync(join(repo, 'done-old.js'))
+  await commit({ 'done.js': 'two\n', 'done.bin': 'b\0', 'done-old.js': '', 'done-new.js': textOf(lines(10)) })
+  await git(repo, ['rm', '-q', '-f', 'done-old.js'])
+  await git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'rename'])
+
+  const side = 'committed'
+  await openTab({ target: { root: repo, path: 'done.js', side, from: null } })
+  assert.equal((await header()).name, 'done.js (Committed Local)')
+  const { signs, buttons, headerButtons } = await look()
+  assert.deepEqual([signs.length, buttons, headerButtons], [1, [], ['previous', 'next', 'switch-view']])
+  await select(1, 1, 3)
+  assert.deepEqual((await look()).buttons, [])
+
+  await switchTo('done.bin', { side })
+  assert.equal((await look()).message, 'Binary file.')
+  await switchTo('done-new.js', { side, from: 'done-old.js' })
+  assert.deepEqual([(await look()).headerButtons, await browser.run(() => document.getElementById('old-name').textContent)], [[], '← done-old.js'])
 })
 
 test('no page of these tests had an error', options, () => {

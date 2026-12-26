@@ -95,3 +95,33 @@ test('stages and unstages a renamed file and a folder', options, async () => {
   assert.equal(await errorText(), '')
   assert.deepEqual(browser.errors, [])
 })
+
+test('committed changes are folded below the staged ones and are only to look at', options, async () => {
+  const commit = (text) => git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', text])
+  await git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+  await git(repo, ['switch', '-q', '-c', 'work'])
+  await commit('pushed')
+  await git(repo, ['update-ref', 'refs/remotes/origin/work', 'HEAD'])
+  writeFileSync(join(repo, 'a.txt'), 'local\n' + TEXT)
+  await commit('local')
+  writeFileSync(join(repo, 'a.txt'), 'staged\n' + TEXT)
+  await git(repo, ['add', 'a.txt'])
+
+  const titles = () => browser.run(() => [...document.querySelectorAll('.section .name')].map((name) => name.textContent))
+  await waitFor(async () => (await titles()).length === 3, 'the sections')
+  assert.deepEqual(await titles(), ['Changes', 'Staged', 'Committed Local'])
+  const open = await browser.run(() => [...document.querySelectorAll('.section')].map((row) => !row.classList.contains('folded')))
+  assert.deepEqual(open, [true, false, false])
+
+  await clickRow('COMMITTED LOCAL') // unfolds it
+  const rows = await waitForRows((list) => list.some((text) => text.startsWith('a.txt')))
+  assert.match(rows.find((text) => text.startsWith('a.txt')), /\+1 −1 M$/)
+  const buttons = await browser.run(() => [...document.querySelectorAll('.row')].filter((row) => row.querySelector('button')).map((row) => row.innerText.split('\n')[0]))
+  assert.equal(buttons.some((text) => /Committed|a\.txt/i.test(text)), false)
+
+  await clickRow('a.txt')
+  const tabFile = join(repo, '.line-stage', 'Diff.linestage')
+  const target = await waitFor(() => { try { return JSON.parse(readFileSync(tabFile, 'utf8')) } catch { return null } }, 'the diff tab')
+  assert.deepEqual(target, { root: repo, path: 'a.txt', side: 'committed', from: null })
+  assert.equal(await errorText(), '')
+})

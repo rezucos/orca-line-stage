@@ -13,10 +13,11 @@ function newRepo(name) {
     root: null,
     staged: [],
     unstaged: [],
+    committed: { files: [], count: 0 }, // not pushed yet; `files` can be cut, see src/commits.mjs
     problem: null, // why there is no list, for example "not inside a Git repository"
     isLoaded: false,
     openFile: null, // { path, side, from } of the file in the diff tab, see openFile below
-    folded: new Set(['staged']), // folded sections and folders
+    folded: new Set(['staged', 'committed']), // folded sections and folders
   }
 }
 
@@ -52,15 +53,15 @@ async function loadUntilDone() {
 async function loadCurrentWorkspace() {
   const repoBefore = repo
   try {
-    const { workspaceId, root, name, staged, unstaged } = await orca.plugin.request('status', {}, { timeoutMs: 30_000 })
+    const { workspaceId, root, name, staged, unstaged, committed } = await orca.plugin.request('status', {}, { timeoutMs: 30_000 })
     const loaded = repoOfWorkspace(workspaceId, name)
-    Object.assign(loaded, { root, name, staged, unstaged, problem: null, isLoaded: true })
+    Object.assign(loaded, { root, name, staged, unstaged, committed, problem: null, isLoaded: true })
 
     // If the person switched meanwhile, this answer is only remembered.
     if (repo === repoBefore) repo = loaded
   } catch (error) {
     if (repo !== repoBefore) return
-    Object.assign(repo, { root: null, staged: [], unstaged: [], problem: error.message, isLoaded: true })
+    Object.assign(repo, { root: null, staged: [], unstaged: [], committed: { files: [], count: 0 }, problem: error.message, isLoaded: true })
   }
   drawIfChanged()
 }
@@ -71,8 +72,8 @@ let drawn = null
 
 /** Drawing resets the hover, so it is skipped when nothing is new. */
 function drawIfChanged() {
-  const { name, root, staged, unstaged, problem, isLoaded } = repo
-  const content = JSON.stringify({ name, root, staged, unstaged, problem, isLoaded })
+  const { name, root, staged, unstaged, committed, problem, isLoaded } = repo
+  const content = JSON.stringify({ name, root, staged, unstaged, committed, problem, isLoaded })
   if (content === drawn) return
   drawn = content
   draw()

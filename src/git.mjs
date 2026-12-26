@@ -18,8 +18,8 @@ const GIT_ENV = {
 // Paths come through the input, because a command line has a limit.
 const PATHS_FROM_INPUT = ['--pathspec-from-file=-', '--pathspec-file-nul']
 
-/** Runs git and returns its raw output. `okCodes` are the exit codes that are not errors. */
-export function gitBytes(cwd, args, { input, okCodes = [0], env } = {}) {
+/** Runs git and returns its raw output. `okCodes` are the exit codes besides 0 that are not errors. */
+export function gitBytes(cwd, args, { input, okCodes = [], env } = {}) {
   return new Promise((resolve, reject) => {
     const options = { cwd, env: { ...GIT_ENV, ...env }, maxBuffer: MAX_OUTPUT, encoding: 'buffer' }
 
@@ -31,7 +31,7 @@ export function gitBytes(cwd, args, { input, okCodes = [0], env } = {}) {
       }
     })
 
-    if (input !== undefined) child.stdin.end(input)
+    child.stdin.end(input)
   })
 }
 
@@ -88,7 +88,7 @@ export async function status(root) {
   return { staged, unstaged: await joinRenamed(root, unstaged) }
 }
 
-function describe(path, status, oldName) {
+export function describe(path, status, oldName) {
   const isMoved = status === 'R' || status === 'C'
   return isMoved ? { path, status, from: oldName } : { path, status }
 }
@@ -155,7 +155,7 @@ export async function statusWithCounts(root) {
 }
 
 /** Numbers of changed lines: path -> { from, lines: { added, removed } }. Binary files have no `lines`. */
-async function countLines(root, options, gitOptions) {
+export async function countLines(root, options, gitOptions) {
   const output = await git(root, ['diff', '--numstat', '-z', '--no-ext-diff', '--find-renames', ...options], gitOptions)
   const entries = output.split('\0')
   const counts = new Map()

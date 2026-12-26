@@ -9,12 +9,13 @@ import './select-removed-lines.mjs'
 
 const element = (id) => document.getElementById(id)
 
-let target = null // the file to show: { root, path, side: 'staged' | 'unstaged', from: old name or null }
+let target = null // the file to show: { root, path, side, from: old name or null }, see fileDiff in src/diff.mjs
 let shownTarget = null // the file on screen
 let shownVersion = null // the version of its diff
 let isInline = false
 let hasChanges = true
 let isBusy = false
+let isLoadBroken = false // whether the error on screen is about loading, not about staging
 let pictures = null // what can be seen instead of the code: { before, after }, lists of addresses
 let hasCode = true // an image file has only pictures
 let isPreview = false // whether the person wants pictures where there is code too
@@ -64,7 +65,11 @@ async function loadTarget() {
   try {
     const diff = await fetchDiff(isReload ? shownVersion : null)
     const isStillWanted = target === loadedTarget
-    if (!diff || !isStillWanted) return
+    if (!isStillWanted) return
+
+    if (isLoadBroken) showError(null)
+    isLoadBroken = false
+    if (!diff) return
 
     await show(diff, isReload)
     shownTarget = loadedTarget
@@ -74,7 +79,10 @@ async function loadTarget() {
     if (target !== loadedTarget) return
     if (error.code === 'stale_diff') loadOnceMore = true
     // The tab stays open while the person is in another workspace. Then there is nothing to report.
-    else if (error.code !== 'repo_changed') showError(error)
+    else if (error.code !== 'repo_changed') {
+      isLoadBroken = true
+      showError(error)
+    }
   }
 }
 
@@ -98,14 +106,14 @@ async function show(diff, isReload) {
     setButtonsFor([], target.side)
     setHasChanges(diff.binary)
     setPictures({ before: before ? [before] : [], after: after ? [after] : [] }, false)
-    if (diff.renamedFrom) element('whole-file').hidden = false
+    if (diff.renamedFrom) showWholeFileButton()
     showMessage(null)
     return
   }
 
-  const verb = target.side === 'staged' ? 'unstage' : 'stage'
+  const howToStage = isCommitted() ? '' : `: ${target.side === 'staged' ? 'unstage' : 'stage'} it as a whole`
   const reason =
-    (diff.binary && `Binary file: ${verb} it as a whole.`) ||
+    (diff.binary && `Binary file${howToStage}.`) ||
     (diff.conflict && 'Resolve the conflict in this file first.') ||
     (diff.lines.length === 0 && 'No changes, and no text to show.')
   if (reason) {
@@ -124,9 +132,9 @@ async function show(diff, isReload) {
   const before = isXml && hasChanges ? svgsIn(changes.oldText) : []
   const after = isXml ? svgsIn(changes.newText) : []
   setPictures(before.length + after.length > 0 ? { before, after } : null)
-  if (diff.renamedFrom) element('whole-file').hidden = false // the new name can be staged
+  if (diff.renamedFrom) showWholeFileButton() // the new name can be staged
   await showDiff(changes, languageOf(target.path), { keepScroll: isReload && wasShown })
-  setButtonsFor(changes.blocks, target.side)
+  setButtonsFor(isCommitted() ? [] : changes.blocks, target.side)
 }
 
 // ---- Staging
@@ -168,10 +176,23 @@ function setIcon(button, name) {
   button.querySelector('.codicon').className = `codicon codicon-${name}`
 }
 
+const SIDE_NAMES = {
+  unstaged: 'Working Tree',
+  staged: 'Index',
+  committed: 'Committed Local',
+}
+
+/** Committed changes are only to look at. */
+const isCommitted = () => target.side === 'committed'
+
+function showWholeFileButton() {
+  element('whole-file').hidden = isCommitted()
+}
+
 function showHeader() {
   const isStaged = target.side === 'staged'
   const nameStart = target.path.lastIndexOf('/') + 1
-  element('file-name').textContent = `${target.path.slice(nameStart)} (${isStaged ? 'Index' : 'Working Tree'})`
+  element('file-name').textContent = `${target.path.slice(nameStart)} (${SIDE_NAMES[target.side]})`
   element('folder').textContent = target.path.slice(0, nameStart)
   element('old-name').textContent = ''
   element('title').title = target.path
@@ -185,6 +206,7 @@ function showHeader() {
 function setHasChanges(value) {
   hasChanges = value
   for (const id of ['previous', 'next', 'switch-view', 'whole-file']) element(id).hidden = !hasChanges
+  if (hasChanges) showWholeFileButton()
   updateView()
 }
 

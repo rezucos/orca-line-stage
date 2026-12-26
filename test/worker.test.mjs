@@ -84,6 +84,7 @@ test('gives the changed files of the workspace the person is in', async () => {
     name: 'repo',
     staged: [{ path: 'a.txt', status: 'A', added: 2, removed: 0 }],
     unstaged: [{ path: 'a.txt', status: 'M', added: 2, removed: 1 }],
+    committed: { files: [], count: 0 },
   })
 
   orca.context.displayName = 'My repo'

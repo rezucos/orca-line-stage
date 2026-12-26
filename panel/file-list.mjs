@@ -1,4 +1,4 @@
-// Draws the Changes and Staged sections with their folders and files.
+// Draws the sections, from the newest changes down to the committed ones, with their folders and files.
 import { buildTree } from './tree.mjs'
 
 const STATUS_CLASSES = {
@@ -30,13 +30,15 @@ export function drawFileList(container, repo, actions) {
 
   drawSection('Changes', repo.unstaged, 'unstaged')
   if (repo.staged.length > 0) drawSection('Staged', repo.staged, 'staged')
+  if (repo.committed.count > 0) drawSection('Committed Local', repo.committed.files, 'committed', repo.committed.count)
 
   container.scrollTop = scrollTop
 
-  function drawSection(title, files, side) {
+  function drawSection(title, files, side, count = files.length) {
     const row = addRow('section', 0)
-    row.append(text('name', title), text('count', files.length))
-    if (files.length > 0) row.append(stageButton(side, 'Folder', { path: '' }, 'All Files'))
+    row.append(text('name', title), text('count', count))
+    if (side === 'committed') row.title = 'Commits that are not pushed yet'
+    if (files.length > 0) row.append(...stageButton(side, 'Folder', { path: '' }, 'All Files'))
     row.append(icon('arrow', 'arrow'))
 
     const isOpen = makeFoldable(row, side)
@@ -55,7 +57,7 @@ export function drawFileList(container, repo, actions) {
       icon('arrow', 'arrow'),
       icon('folder'),
       text('name', folder.name),
-      stageButton(side, 'Folder', folder, 'Folder'),
+      ...stageButton(side, 'Folder', folder, 'Folder'),
       text('count', folder.fileCount),
     )
 
@@ -72,7 +74,7 @@ export function drawFileList(container, repo, actions) {
     row.classList.toggle('open-in-tab', isOpenInTab)
 
     const statusClass = STATUS_CLASSES[file.status]
-    row.append(icon('file', statusClass), fileName(file), stageButton(side, 'File', file, 'File'))
+    row.append(icon('file', statusClass), fileName(file), ...stageButton(side, 'File', file, 'File'))
     if (file.added) row.append(text('added', `+${file.added}`))
     if (file.removed) row.append(text('removed', `−${file.removed}`))
     row.append(text(`letter ${statusClass}`, statusLetter(file.status)))
@@ -96,7 +98,9 @@ export function drawFileList(container, repo, actions) {
     return !isFolded
   }
 
+  /** A list with the button, or an empty one: what is committed is only to look at. */
   function stageButton(side, kind, item, what) {
+    if (side === 'committed') return []
     const isStaged = side === 'staged'
     const button = document.createElement('button')
     button.textContent = isStaged ? '−' : '+'
@@ -106,7 +110,7 @@ export function drawFileList(container, repo, actions) {
       if (isStaged) actions.unstage(kind, item)
       else actions.stage(kind, item)
     }
-    return button
+    return [button]
   }
 }
 

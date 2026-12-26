@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
+import { localCommits } from './commits.mjs'
 import { fail } from './errors.mjs'
 import { git, gitBytes, stageFile, unstageFile } from './git.mjs'
 
@@ -26,16 +27,20 @@ const MAX_IMAGE_SIZE = 5 * 1024 * 1024 // both versions together have to fit int
  * A PNG or JPEG file has `images`: { before, after } as data: addresses, null where there is no such
  * version. Without changes there is only `after`.
  *
+ * `side` is 'unstaged', 'staged' or 'committed': commits that are not pushed yet, only to look at.
+ *
  * `from` is the old name of a renamed file. The answer has it only while the file is still a renamed one.
  */
 export async function fileDiff(root, path, side, from) {
-  const { diff, renamedFrom } = await readDiff(root, path, side, from)
+  const commits = side === 'committed' ? await localCommits(root) : null
+  const isGone = side === 'committed' && !commits // the commits were pushed meanwhile
+  const { diff, renamedFrom } = isGone ? { diff: '' } : await readDiff(root, path, side, from, commits)
   const binary = isBinary(diff)
   const conflict = isConflict(diff)
 
   const changedLines = diffLines(diff)
   if (changedLines.length > 0 || binary || conflict) {
-    const images = binary && !conflict ? await changedImages(root, path, side, renamedFrom) : null
+    const images = binary && !conflict ? await changedImages(root, path, side, renamedFrom, commits) : null
     const version = versionOf(diff, renamedFrom)
     return {
       version: images ? hash([version, images]) : version, // a diff does not tell one image from another
@@ -47,7 +52,7 @@ export async function fileDiff(root, path, side, from) {
     }
   }
 
-  const bytes = await unchangedFile(root, path)
+  const bytes = side === 'committed' ? await readFromGit(root, `HEAD:${path}`).catch(() => null) : await unchangedFile(root, path)
   const after = bytes && imageAddress(path, bytes)
   const images = after ? { before: null, after } : null
   const lines = linesOf(bytes)
@@ -59,6 +64,8 @@ export async function fileDiff(root, path, side, from) {
  * person was looking at: if the file has changed since, nothing is done.
  */
 export async function applyLines(root, path, side, lineIds, version, from) {
+  if (side === 'committed') fail('committed', 'These lines are committed already.')
+
   let { diff, untracked, renamedFrom } = await readDiff(root, path, side, from)
   if (versionOf(diff, renamedFrom) !== version) fail('stale_diff', 'The file changed since the diff was shown. Try again.')
   if (isBinary(diff) || isConflict(diff)) fail('no_lines', 'This file can only be staged as a whole.')
@@ -80,11 +87,16 @@ export async function applyLines(root, path, side, lineIds, version, from) {
 // ---- Reading a diff
 
 // Diffs are kept as latin1 strings: every byte is one character, so a file in any encoding survives.
-async function readDiff(root, path, side, from) {
-  if (from && (await isRenamed(root, path, side, from))) {
-    const versions = side === 'staged' ? [`HEAD:${from}`, `:0:${path}`] : [`:0:${from}`, '--', path]
-    const bytes = await gitBytes(root, [...DIFF, ...versions])
+async function readDiff(root, path, side, from, commits) {
+  if (from && (await isRenamed(root, path, side, from, commits))) {
+    const { oldName, newName } = versionNames(path, side, from, commits)
+    const bytes = await gitBytes(root, [...DIFF, oldName, ...(newName ? [newName] : ['--', path])])
     return { diff: bytes.toString('latin1'), untracked: false, renamedFrom: from }
+  }
+
+  if (commits) {
+    const bytes = await gitBytes(root, [...DIFF, commits.from, commits.to, '--', path])
+    return { diff: bytes.toString('latin1'), untracked: false }
   }
 
   if (side === 'staged') {
@@ -99,12 +111,25 @@ async function readDiff(root, path, side, from) {
 
   // Git shows no diff for an untracked file, so it is compared with an empty one.
   // With --no-index the exit code 1 means "the files differ".
-  const bytes = await gitBytes(root, [...DIFF, '--no-index', '--', '/dev/null', path], { okCodes: [0, 1] })
+  const bytes = await gitBytes(root, [...DIFF, '--no-index', '--', '/dev/null', path], { okCodes: [1] })
   return { diff: bytes.toString('latin1'), untracked: true }
 }
 
+/** Names git has for the old and the new version of a file. The new one is null when it is on the disk. */
+function versionNames(path, side, oldPath, commits) {
+  if (commits) return { oldName: `${commits.from}:${oldPath}`, newName: `${commits.to}:${path}` }
+  if (side === 'staged') return { oldName: `HEAD:${oldPath}`, newName: `:0:${path}` }
+  return { oldName: `:0:${oldPath}`, newName: null }
+}
+
 /** The tab may stay open for long, so what was a renamed file when it was opened may not be one now. */
-async function isRenamed(root, path, side, from) {
+async function isRenamed(root, path, side, from, commits) {
+  if (commits) {
+    const has = async (commit, file) => (await sizeOf(root, `${commit}:${file}`)) !== null
+    const { from: before, to: after } = commits
+    return (await has(before, from)) && !(await has(before, path)) && !(await has(after, from)) && (await has(after, path))
+  }
+
   const isOldInIndex = await isInIndex(root, from)
   if (side === 'staged') {
     return !isOldInIndex && (await isInIndex(root, path)) && (await sizeOf(root, `HEAD:${from}`)) !== null
@@ -136,7 +161,7 @@ function unchangedFile(root, path) {
 
 /** A file as lines of a diff without changes. Empty when there is no text to show. */
 function linesOf(bytes) {
-  if (!bytes || bytes.length === 0 || bytes.includes(0)) return [] // deleted, empty or binary
+  if (!bytes || bytes.includes(0)) return [] // deleted or binary
 
   const lines = bytes.toString('latin1').split('\n').map((line) => ' ' + line)
   const endsWithNewline = lines.at(-1) === ' '
@@ -153,21 +178,19 @@ function readFromGit(root, name) {
 // ---- Images
 
 /** Both versions of an image, or null when the file is not an image or is too large. */
-async function changedImages(root, path, side, renamedFrom) {
+async function changedImages(root, path, side, renamedFrom, commits) {
   if (!isImage(path)) return null
 
-  const oldName = `${side === 'staged' ? 'HEAD' : ':0'}:${renamedFrom ?? path}`
-  const newName = `:0:${path}`
+  const { oldName, newName } = versionNames(path, side, renamedFrom ?? path, commits)
   const file = join(root, path)
-  const isNewInGit = side === 'staged'
 
   const oldSize = await sizeOf(root, oldName)
-  const newSize = isNewInGit ? await sizeOf(root, newName) : await stat(file).then(({ size }) => size, () => null)
+  const newSize = newName ? await sizeOf(root, newName) : await stat(file).then(({ size }) => size, () => null)
   if (oldSize > MAX_IMAGE_SIZE || newSize > MAX_IMAGE_SIZE) return null
 
   // An empty file is not an image. The index has one after `git add --intent-to-add`.
   const before = oldSize ? imageAddress(path, await readFromGit(root, oldName)) : null
-  const after = newSize ? imageAddress(path, await (isNewInGit ? readFromGit(root, newName) : readFile(file))) : null
+  const after = newSize ? imageAddress(path, await (newName ? readFromGit(root, newName) : readFile(file))) : null
   return before || after ? { before, after } : null
 }
 

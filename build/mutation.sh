@@ -8,7 +8,7 @@
 set -eu
 
 STRYKER=10.2.0
-LOGIC="src/diff.mjs src/errors.mjs src/git.mjs src/worker.mjs editor/changes.mjs panel/tree.mjs"
+LOGIC="src/commits.mjs src/diff.mjs src/errors.mjs src/git.mjs src/worker.mjs editor/changes.mjs panel/tree.mjs"
 DIFF_TAB="editor/diff-editor.mjs editor/main.mjs editor/preview.mjs editor/select-removed-lines.mjs editor/stage-buttons.mjs"
 
 plugin=$(cd "$(dirname "$0")/.." && pwd)
@@ -63,7 +63,7 @@ END
   node build/join-reports.mjs "$report" $results # after every run, in case the next one is stopped
 }
 
-[ -z "$logic" ] || run logic 8 "$logic" "test/git.test.mjs test/changes.test.mjs test/tree.test.mjs test/worker.test.mjs"
+[ -z "$logic" ] || run logic 8 "$logic" "test/git.test.mjs test/commits.test.mjs test/changes.test.mjs test/tree.test.mjs test/worker.test.mjs"
 [ -z "$diff_tab" ] || run diff-tab 6 "$diff_tab" "test/editor.test.mjs"
 
 echo

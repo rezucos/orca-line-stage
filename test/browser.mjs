@@ -40,7 +40,7 @@ export async function waitFor(check, what, timeoutMs = 10_000) {
 // ---- The plugin without Orca
 
 /** Runs in the page before its own scripts and gives it the `orca` object. */
-function orcaInPage({ target, isInlineSaved, font }) {
+function orcaInPage({ target, isInlineSaved, font, isSilent }) {
   const listeners = {}
   window.orcaListeners = {} // a test calls these to play an event of Orca
   window.orcaMessages = listeners // and these for a message of the worker
@@ -53,10 +53,14 @@ function orcaInPage({ target, isInlineSaved, font }) {
     return result
   }
   const saved = { inline: isInlineSaved }
+  const answer = async (value) => {
+    if (isSilent) throw new Error('Orca does not answer')
+    return value
+  }
   window.orca = {
     on: (event, listener) => { window.orcaListeners[event] = listener },
-    host: { call: async (name) => ({ 'editor.readTypography': font })[name] },
-    storage: { get: async (name) => saved[name], set: async (name, value) => { saved[name] = value } },
+    host: { call: (name) => answer({ 'editor.readTypography': font }[name]) },
+    storage: { get: (name) => answer(saved[name]), set: async (name, value) => { saved[name] = value } },
     plugin: { request, on: (event, listener) => { listeners[event] = listener } },
     document: { onDidChange: (listener) => listener({ content: { text: JSON.stringify(target) } }) },
   }
@@ -152,22 +156,26 @@ export async function openBrowser(chromePath, repo) {
     return result.value
   }
 
-  const mouse = (type, x, y) =>
-    send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 })
+  const mouse = (type, x, y, button = 'left') => {
+    const pressed = button === 'left' ? 1 : 2
+    return send('Input.dispatchMouseEvent', { type, x, y, button, buttons: type === 'mouseReleased' ? 0 : pressed, clickCount: 1 })
+  }
 
   return {
     errors,
     run,
     focusWorkspace,
     mouse,
-    /** Opens the diff tab. `settings` are { target, isInlineSaved, font }. */
+    /** Opens the diff tab. `settings` are { target, isInlineSaved, font, isSilent }. */
     open: (settings) => send('Page.navigate', { url: `${origin}/editor/index.html?settings=${encodeURIComponent(JSON.stringify(settings))}` }),
     openPanel: () => send('Page.navigate', { url: `${origin}/panel/index.html?settings={}` }),
-    async drag(from, to) {
-      await mouse('mousePressed', from.x, from.y)
-      await mouse('mouseMoved', (from.x + to.x) / 2, (from.y + to.y) / 2)
-      await mouse('mouseMoved', to.x, to.y)
-      await mouse('mouseReleased', to.x, to.y)
+    resize: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
+    resetSize: () => send('Emulation.clearDeviceMetricsOverride'),
+    async drag(from, to, button) {
+      await mouse('mousePressed', from.x, from.y, button)
+      await mouse('mouseMoved', (from.x + to.x) / 2, (from.y + to.y) / 2, button)
+      await mouse('mouseMoved', to.x, to.y, button)
+      await mouse('mouseReleased', to.x, to.y, button)
     },
     async click(x, y) {
       await mouse('mousePressed', x, y)

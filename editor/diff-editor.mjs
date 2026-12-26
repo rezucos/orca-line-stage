@@ -58,7 +58,6 @@ export const diffEditor = monaco.editor.createDiffEditor(document.getElementById
   automaticLayout: true,
   readOnly: true,
   domReadOnly: true,
-  glyphMargin: true, // the place for the "+" buttons
   lineDecorationsWidth: 26, // the place for the signs + and −, with a gap before the code
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
@@ -82,6 +81,7 @@ export const newSide = diffEditor.getModifiedEditor()
  * go before both of them, so there the old side has the place for them.
  */
 export function setView(view) {
+  // The glyph margin is the place for the buttons.
   diffEditor.updateOptions({ renderSideBySide: view === 'side-by-side' })
   oldSide.updateOptions({ glyphMargin: view !== 'plain', lineNumbers: view === 'plain' ? 'off' : 'on' })
   newSide.updateOptions({ glyphMargin: view === 'side-by-side' })

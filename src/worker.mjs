@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { committedFiles } from './commits.mjs'
 import { applyLines, fileDiff } from './diff.mjs'
 import { fail } from './errors.mjs'
 import { repoRoot, stageFile, stageFolder, statusWithCounts, unstageFile, unstageFolder } from './git.mjs'
@@ -57,8 +58,8 @@ export default function activate(orca) {
 
   orca.panels.handle('status', async () => {
     const { root, workspace, name } = await currentRepo()
-    const { staged, unstaged } = await statusWithCounts(root)
-    return { workspaceId: workspace.id, root, name, staged, unstaged }
+    const [{ staged, unstaged }, committed] = await Promise.all([statusWithCounts(root), committedFiles(root)])
+    return { workspaceId: workspace.id, root, name, staged, unstaged, committed }
   })
 
   orca.panels.handle('openDiff', async (request) => {

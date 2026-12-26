@@ -610,6 +610,7 @@ test('forgets the old name when it does not fit any more', async () => {
 
   await git(dir, ['add', 'new.txt']) // the new file is staged, the removal of the old one is not
   assert.equal(await renamedFrom('staged'), undefined)
+  assert.equal(await renamedFrom('unstaged'), undefined)
   await git(dir, ['add', 'old.txt'])
   assert.equal(await renamedFrom('staged'), 'old.txt')
   assert.equal((await fileDiff(dir, 'new.txt', 'staged', 'no-such.txt')).renamedFrom, undefined)
@@ -724,6 +725,8 @@ test('a new, a deleted and a renamed image', async () => {
   const images = async (path, side = 'unstaged', from) => (await fileDiff(dir, path, side, from)).images
   const jpeg = { before: null, after: pngAddress(PNG).replace('png', 'jpeg') }
   assert.deepEqual(await images('new.JPG'), jpeg)
+  writeFileSync(join(dir, 'new.jpeg'), PNG)
+  assert.deepEqual(await images('new.jpeg'), jpeg)
   await git(dir, ['add', '--intent-to-add', 'new.JPG'])
   assert.deepEqual(await images('new.JPG'), jpeg)
   assert.deepEqual(await images('gone.png'), { before: pngAddress(PNG), after: null })
@@ -750,6 +753,10 @@ test('only images that are not too large are shown', async () => {
 
   writeFileSync(join(dir, 'a.png'), Buffer.alloc(limit))
   assert.equal((await images('a.png')).before, pngAddress(PNG))
+  await stageFile(dir, 'a.png')
+  assert.notEqual(await images('a.png'), null) // without changes
+  writeFileSync(join(dir, 'a.png'), PNG)
+  assert.equal((await images('a.png')).after, pngAddress(PNG))
   writeFileSync(join(dir, 'a.png'), Buffer.alloc(limit + 1))
   assert.equal(await images('a.png'), null)
   await stageFile(dir, 'a.png')
@@ -774,5 +781,36 @@ test('an image with a conflict is not shown as a new one', async () => {
 
   const { conflict, images } = await fileDiff(dir, 'a.png', 'unstaged')
   assert.deepEqual([conflict, images], [true, null])
+  rmSync(dir, { recursive: true })
+})
+
+// ---- Small things
+
+test('every replaced block keeps its own order', async () => {
+  const dir = await repo({ 'a.txt': 'a\n1\n2\nb\n3\n4\nc\n' })
+  writeFileSync(join(dir, 'a.txt'), 'a\nONE\nTWO\nb\nTHREE\nFOUR\nc\n')
+  const view = await fileDiff(dir, 'a.txt', 'unstaged')
+  await applyLines(dir, 'a.txt', 'unstaged', ids(view, '+ONE', '+THREE'), view.version)
+  assert.equal(await indexText(dir, 'a.txt'), 'a\n1\nONE\n2\nb\n3\nTHREE\n4\nc\n')
+  rmSync(dir, { recursive: true })
+})
+
+test('a name cannot make a text file look binary', async () => {
+  const dir = await repo({ 'a.txt': 'a\n' })
+  mkdirSync(join(dir, 'my Binary files '))
+  writeFileSync(join(dir, 'my Binary files ', 'a.txt'), 'a\n')
+  const { binary, lines } = await fileDiff(dir, 'my Binary files /a.txt', 'unstaged')
+  assert.deepEqual([binary, lines], [false, ['+a']])
+  rmSync(dir, { recursive: true })
+})
+
+test('refusals say what is wrong', async () => {
+  const dir = await repo({ 'a.txt': 'a\n', 'a.bin': 'a\0' })
+  writeFileSync(join(dir, 'a.txt'), 'b\n')
+  await assert.rejects(applyLines(dir, 'a.txt', 'unstaged', [0], 'old'), { message: 'The file changed since the diff was shown. Try again.' })
+  writeFileSync(join(dir, 'a.bin'), 'b\0')
+  const { version } = await fileDiff(dir, 'a.bin', 'unstaged')
+  await assert.rejects(applyLines(dir, 'a.bin', 'unstaged', [], version), { message: 'This file can only be staged as a whole.' })
+  await assert.rejects(git(dir, ['cat-file', '-s', 'nothing']), ({ message }) => message.length > 0 && message === message.trim())
   rmSync(dir, { recursive: true })
 })
